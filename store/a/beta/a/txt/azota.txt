@@ -1,179 +1,593 @@
 // ==UserScript==
-// @name       Azota SUPREME Anti-Cheat & Traffic Limit Bypass (v15.3)
+// @name         Azota & MyAloha SUPREME v18.6 FULL (Signal Interceptor & State Loop)
 // @namespace    https://oriciin.cloud
-// @version      15.4.0
-// @description  Hệ thống Tường lửa 6 Lớp (Firewall v13.0), tự động vượt thông báo quá tải VIP Azota, mở khóa bôi đen chuột/copy & chặn quảng cáo.
+// @version      18.6.0
+// @description  Đánh chặn tín hiệu theo dõi/kiểm tra kết hợp vòng lặp duy trì trạng thái ổn định ("null"/bình thường), hỗ trợ mọi trang & tối ưu Azota.
 // @author       Oriciin & AI Collaborator
-// @match        *://*.azota.vn/*
+// @match        *://*/*
 // @run-at       document-start
+// @grant        none
 // ==/UserScript==
 
-(function() {
+(function () {
     'use strict';
-    console.clear();
-    
-    const consoleStyle = `
-        font-size: 15px;
-        font-weight: bold;
-        background: linear-gradient(to right, #ff0000, #ff7f00, #ffff00, #00ff00, #00ffff, #0000ff, #8b00ff);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        text-shadow: 1px 1px 2px rgba(0,0,0,0.3);
-        padding: 5px 0;
-    `;
-    
-    console.log("%c§§§§§§§§§§§§△△△△△△§§§§§§§§§§§§§§ [TƯỜNG LỬA v15.3 SUPREME] 🚀 Khởi động Anti-Cheat 6 Lớp, Auto Bypass & AdBlock thành công! §§§§§§§§§§§§△△△△△△§§§§§§§§§§§§§§", consoleStyle);
+
+    const host = (location.hostname || '').toLowerCase();
+    const isExamSite = /(^|\.)(azota|myaloha)\.vn$/.test(host);
+
+    const CONFIG = {
+        debugLog: isExamSite,
+        // Phím & màn hình
+        blockF12AndShortcuts: true,
+        blockF11Key: false,
+        blockZoomKeys: false,
+        preventForceFullscreen: true,
+        lockViewportMetrics: true,
+        f11SpamCooldownMs: 350,
+        // Đánh chặn tín hiệu & vòng lặp trạng thái ổn định
+        signalLoopEnabled: true,
+        signalLoopIntervalMs: 800,     // Nhịp vòng lặp duy trì trạng thái bình thường (ms)
+        antiMouseAndLeaveTracking: isExamSite,
+        antiDevToolsAndConsole: isExamSite,
+        cleanStorageFlags: true,
+        hideExtensionDomTraces: true,
+        hideAzotaMonitoringUI: true,
+        unlockCopy: true,
+        autoDismissModals: false,
+        showFloatingToolkit: false,
+        useAutoSolver: false,
+        geminiApiKey: "ĐIỀN_API_KEY_CỦA_BẠN_VÀO_ĐÂY"
+    };
+
+    const nativeLog = console.log.bind(console);
+    const log = (msg, color = '#00ff00') => {
+        if (CONFIG.debugLog) {
+            nativeLog(
+                `%c[SUPREME v18.6] ${msg}`,
+                `color: ${color}; font-weight: bold; background: #111; padding: 2px 5px; border-radius: 3px;`
+            );
+        }
+    };
+
+    log(`Khởi động trên ${host || 'site'} | Azota/Exam: ${isExamSite ? 'BẬT' : 'NỀN'}`);
+
+    const freezeGetter = (obj, prop, getter) => {
+        if (!obj) return;
+        try {
+            Object.defineProperty(obj, prop, {
+                get: getter,
+                set: () => {},
+                configurable: false
+            });
+        } catch (e) {}
+    };
+
+    const nativeSetInterval = window.setInterval.bind(window);
 
     // =========================================================================
-    // PHẦN 0: HỆ THỐNG CHẶN QUẢNG CÁO & POPUP RÁC (AD-BLOCKER)
+    // 1. CHẶN F12, PHÍM TẮT DEVTOOLS & ĐIỀU TIẾT KHI SPAM F11
     // =========================================================================
-    function initAdBlocker() {
-        // 1. Chèn CSS ẩn các banner, iframe quảng cáo, lớp phủ modal rác thường gặp
-        const adStyle = document.createElement('style');
-        adStyle.id = 'suprem-adblock-style';
-        adStyle.textContent = `
-            iframe[src*="ads"], iframe[src*="googlesyndication"], iframe[src*="facebook"], 
-            .adsbygoogle, .ad-banner, .advertisement, div[id*="google_ads"], 
-            div[class*="popup-ads"], div[class*="banner-ads"], .swal2-container.swal2-backdrop-show {
-                display: none !important;
-                visibility: hidden !important;
-                opacity: 0 !important;
-                pointer-events: none !important;
-            }
-        `;
-        (document.head || document.documentElement).appendChild(adStyle);
+    let lastF11Time = 0;
 
-        // 2. Chặn các yêu cầu mạng tải script quảng cáo bên thứ ba (nếu có)
-        const originalFetch = window.fetch;
-        window.fetch = async function(...args) {
-            const url = args[0]?.toString() || '';
-            if (/ads|tracker|analytics|telemetry|banner/i.test(url) && !url.includes('azota.vn')) {
-                return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
-            }
-            return originalFetch.apply(this, args);
-        };
+    if (CONFIG.blockF12AndShortcuts || CONFIG.blockF11Key || CONFIG.blockZoomKeys) {
+        const isBlockedKey = (e) => {
+            const key = (e.key || '').toUpperCase();
+            const code = e.code || '';
+            const ctrlOrMeta = e.ctrlKey || e.metaKey;
+            const isF11 = key === 'F11' || code === 'F11' || e.keyCode === 122;
 
-        // 3. Theo dõi DOM để tự động dọn dẹp các khung quảng cáo hoặc pop-up chèn sau khi tải trang
-        const adObserver = new MutationObserver((mutations) => {
-            for (let mutation of mutations) {
-                if (mutation.addedNodes) {
-                    mutation.addedNodes.forEach(node => {
-                        if (node.nodeType === Node.ELEMENT_NODE) {
-                            const el = node;
-                            // Kiểm tra các từ khóa quảng cáo hoặc modal trôi nổi đáng ngờ
-                            const className = (el.className && typeof el.className === 'string') ? el.className.toLowerCase() : '';
-                            const idName = (el.id && typeof el.id === 'string') ? el.id.toLowerCase() : '';
-                            
-                            if (className.includes('ads') || className.includes('banner') || idName.includes('ads') || idName.includes('pop-up')) {
-                                el.remove();
-                            }
-                        }
-                    });
+            if (isF11) {
+                if (CONFIG.blockF11Key) {
+                    return true;
+                }
+                const now = Date.now();
+                if (now - lastF11Time < CONFIG.f11SpamCooldownMs) {
+                    e.stopPropagation();
+                    e.stopImmediatePropagation();
+                    return false;
+                }
+                lastF11Time = now;
+                return false;
+            }
+
+            if (CONFIG.blockF12AndShortcuts) {
+                if (key === 'F12' || code === 'F12' || e.keyCode === 123) return true;
+                if (ctrlOrMeta && e.shiftKey && ['I', 'J', 'C', 'K'].includes(key)) return true;
+                if (ctrlOrMeta && key === 'U') return true;
+                if (e.metaKey && e.altKey && ['I', 'J', 'C'].includes(key)) return true;
+            }
+
+            if (CONFIG.blockZoomKeys && ctrlOrMeta) {
+                if (
+                    ['+', '=', '-', '_', '0', 'NUMPADADD', 'NUMPADSUBTRACT', 'NUMPAD0'].includes(key) ||
+                    ['Equal', 'Minus', 'Digit0', 'NumpadAdd', 'NumpadSubtract', 'Numpad0'].includes(code)
+                ) {
+                    return true;
                 }
             }
-        });
 
-        if (document.documentElement) {
-            adObserver.observe(document.documentElement, { childList: true, subtree: true });
+            return false;
+        };
+
+        const handleKeydown = (e) => {
+            if (isBlockedKey(e)) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation();
+                return false;
+            }
+        };
+
+        window.addEventListener('keydown', handleKeydown, true);
+        document.addEventListener('keydown', handleKeydown, true);
+    }
+
+    // =========================================================================
+    // 2. CHỐNG ÉP TOÀN MÀN HÌNH (REQUEST / EXIT FULLSCREEN)
+    // =========================================================================
+    if (CONFIG.preventForceFullscreen) {
+        const noopAsync = () => Promise.resolve();
+
+        if (Element.prototype.requestFullscreen) {
+            Element.prototype.requestFullscreen = noopAsync;
+        }
+        if (Element.prototype.webkitRequestFullscreen) {
+            Element.prototype.webkitRequestFullscreen = function () {};
+        }
+        if (Element.prototype.msRequestFullscreen) {
+            Element.prototype.msRequestFullscreen = function () {};
+        }
+
+        if (document.exitFullscreen) {
+            document.exitFullscreen = noopAsync;
+        }
+        if (document.webkitExitFullscreen) {
+            document.webkitExitFullscreen = function () {};
+        }
+
+        freezeGetter(document, 'fullscreenElement', () => null);
+        freezeGetter(document, 'webkitFullscreenElement', () => null);
+        freezeGetter(document, 'fullscreenEnabled', () => false);
+    }
+
+    // =========================================================================
+    // 3. DỌN STORAGE & CHẶN GHI CỜ DEVTOOL / DEBUG
+    // =========================================================================
+    if (CONFIG.cleanStorageFlags) {
+        const flagPattern = /devtool|debug/i;
+        const cleanStorage = (storage) => {
+            if (!storage) return;
+            try {
+                const keys = [];
+                for (let i = 0; i < storage.length; i++) {
+                    const k = storage.key(i);
+                    if (k && flagPattern.test(k)) keys.push(k);
+                }
+                keys.forEach((k) => storage.removeItem(k));
+            } catch (e) {}
+        };
+
+        cleanStorage(window.sessionStorage);
+        cleanStorage(window.localStorage);
+
+        try {
+            const origSetItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+                if (typeof key === 'string' && flagPattern.test(key)) {
+                    return;
+                }
+                return origSetItem.apply(this, arguments);
+            };
+        } catch (e) {}
+    }
+
+    // =========================================================================
+    // 4. ĐÁNH CHẶN TÍN HIỆU & VÒNG LẶP DUY TRÌ TRẠNG THÁI ỔN ĐỊNH ("NULL")
+    // =========================================================================
+    const lockedWidth = window.innerWidth || screen.width || 1366;
+    const lockedHeight = window.innerHeight || screen.height || 768;
+    const lockedDpr = window.devicePixelRatio || 1;
+
+    function enforceNeutralSignals() {
+        freezeGetter(document, 'hidden', () => false);
+        freezeGetter(document, 'webkitHidden', () => false);
+        freezeGetter(document, 'visibilityState', () => 'visible');
+        freezeGetter(document, 'webkitVisibilityState', () => 'visible');
+
+        if (typeof document.hasFocus === 'function') {
+            try {
+                document.hasFocus = () => true;
+            } catch (e) {}
+        }
+
+        if (CONFIG.lockViewportMetrics) {
+            freezeGetter(window, 'innerWidth', () => lockedWidth);
+            freezeGetter(window, 'innerHeight', () => lockedHeight);
+            freezeGetter(window, 'outerWidth', () => lockedWidth);
+            freezeGetter(window, 'outerHeight', () => lockedHeight);
+            freezeGetter(window, 'devicePixelRatio', () => lockedDpr);
+
+            if (window.visualViewport) {
+                freezeGetter(window.visualViewport, 'width', () => lockedWidth);
+                freezeGetter(window.visualViewport, 'height', () => lockedHeight);
+                freezeGetter(window.visualViewport, 'scale', () => 1);
+            }
+
+            if (window.screen) {
+                freezeGetter(window.screen, 'availWidth', () => lockedWidth);
+                freezeGetter(window.screen, 'availHeight', () => lockedHeight);
+            }
+
+            if (typeof window.ResizeObserver !== 'undefined') {
+                window.ResizeObserver = class BlockedResizeObserver {
+                    observe() {}
+                    unobserve() {}
+                    disconnect() {}
+                };
+            }
         }
     }
 
-    initAdBlocker();
+    if (CONFIG.signalLoopEnabled) {
+        enforceNeutralSignals();
+        nativeSetInterval(() => {
+            enforceNeutralSignals();
+            if (CONFIG.cleanStorageFlags) {
+                const flagPattern = /devtool|debug/i;
+                [window.sessionStorage, window.localStorage].forEach((st) => {
+                    if (!st) return;
+                    try {
+                        for (let i = st.length - 1; i >= 0; i--) {
+                            const k = st.key(i);
+                            if (k && flagPattern.test(k)) st.removeItem(k);
+                        }
+                    } catch (e) {}
+                });
+            }
+        }, Math.max(250, CONFIG.signalLoopIntervalMs || 800));
+    }
 
     // =========================================================================
-    // PHẦN 1: HỆ THỐNG TƯỜNG LỬA 6 LỚP (ANTI-DETECTION FIREWALL)
+    // 5. CHỐNG THEO DÕI CHUỘT, RỜI KHUNG HÌNH, ĐỔI TAB & RESIZE KHI F11
     // =========================================================================
+    const blockedEvents = new Set([
+        'selectstart',
+        'copy',
+        'cut',
+        'contextmenu',
+        'dragstart'
+    ]);
 
-    // Lớp 1: Bẫy Function Constructor (Vô hiệu hóa vòng lặp 'debugger')
-    const nativeConstructor = Function.prototype.constructor;
-    Function.prototype.constructor = function(...args) {
-        if (args && args.some(arg => String(arg).includes('debugger'))) return function() {};
-        return nativeConstructor.apply(this, args);
-    };
+    if (CONFIG.antiMouseAndLeaveTracking || isExamSite || CONFIG.signalLoopEnabled) {
+        blockedEvents.add('visibilitychange');
+        blockedEvents.add('webkitvisibilitychange');
+        blockedEvents.add('blur');
+        blockedEvents.add('pagehide');
+        blockedEvents.add('freeze');
+        blockedEvents.add('fullscreenchange');
+        blockedEvents.add('webkitfullscreenchange');
+        blockedEvents.add('resize');
+    }
 
-    // Lớp 2: Làm giả timing Performance
-    const originalNow = window.performance.now;
-    window.performance.now = function() { return Math.floor(originalNow.apply(this, arguments)); };
-
-    // Lớp 3: Vô hiệu hóa Console Inspection
-    ['log', 'warn', 'error', 'info', 'table', 'clear'].forEach(method => {
-        const original = console[method];
-        console[method] = function(...args) {
-            if (args.some(arg => arg && (typeof arg === 'function' || arg.toString().includes('Element')))) return;
-            if (typeof original === 'function') original.apply(console, args);
-        };
-    });
-
-    // Lớp 4: Cố định kích thước màn hình ảo
-    const SCREEN_WIDTH = window.innerWidth || 1366, SCREEN_HEIGHT = window.innerHeight || 768;
-    const freezeProperty = (target, prop, value) => {
-        try { Object.defineProperty(target, prop, { get: () => value, set: () => {}, configurable: false, enumerable: true }); } catch (e) {}
-    };
-
-    freezeProperty(window, 'innerWidth', SCREEN_WIDTH); freezeProperty(window, 'innerHeight', SCREEN_HEIGHT);
-    freezeProperty(window, 'outerWidth', SCREEN_WIDTH); freezeProperty(window, 'outerHeight', SCREEN_HEIGHT);
-    freezeProperty(window, 'screenX', 0); freezeProperty(window, 'screenY', 0);
-    freezeProperty(window, 'screenLeft', 0); freezeProperty(window, 'screenTop', 0);
-    freezeProperty(screen, 'width', SCREEN_WIDTH); freezeProperty(screen, 'height', SCREEN_HEIGHT);
-    freezeProperty(screen, 'availWidth', SCREEN_WIDTH); freezeProperty(screen, 'availHeight', SCREEN_HEIGHT);
-
-    // Lớp 5: Chống chặn phím tắt F12, Ctrl+Shift+I/J, Ctrl+U
-    const preventMonitorShortcuts = function(e) {
-        const keyF12 = e.keyCode === 123 || e.key === 'F12';
-        const keyInspect = e.ctrlKey && e.shiftKey && (e.keyCode === 73 || e.keyCode === 74 || e.key.toLowerCase() === 'i' || e.key.toLowerCase() === 'j');
-        const keyViewSource = e.ctrlKey && (e.keyCode === 85 || e.key.toLowerCase() === 'u');
-        if (keyF12 || keyInspect || keyViewSource) e.stopPropagation();
-    };
-    window.addEventListener('keydown', preventMonitorShortcuts, true);
-    window.addEventListener('keyup', preventMonitorShortcuts, true);
-
-    // Lớp 6: Giả lập trạng thái Fullscreen & Active Tab
-    const fakePromise = () => Promise.resolve();
-    Element.prototype.requestFullscreen = fakePromise; Element.prototype.webkitRequestFullscreen = fakePromise;
-    freezeProperty(document, 'fullscreenElement', document.documentElement); freezeProperty(document, 'webkitFullscreenElement', document.documentElement);
-    freezeProperty(document, 'visibilityState', 'visible'); freezeProperty(document, 'hidden', false);
-
-    // Bắt và vô hiệu hóa các sự kiện toxic
-    const toxicEvents = [
-        'visibilitychange', 'blur', 'beforeunload', 'pagehide', 'unload',
-        'fullscreenchange', 'webkitfullscreenchange', 'resize', 'mouseleave', 'mouseout',
-        'selectstart', 'copy', 'cut', 'contextmenu', 'dragstart'
-    ];
+    const mouseLeaveEvents = new Set(['mouseleave', 'pointerleave']);
 
     const nativeAddEventListener = EventTarget.prototype.addEventListener;
-    EventTarget.prototype.addEventListener = function(type, listener, options) {
-        if (toxicEvents.includes(type)) return;
+    EventTarget.prototype.addEventListener = function (type, listener, options) {
+        if (blockedEvents.has(type)) {
+            return;
+        }
+
+        if (CONFIG.antiMouseAndLeaveTracking) {
+            if (
+                mouseLeaveEvents.has(type) &&
+                (this === document || this === document.documentElement || this === window)
+            ) {
+                return;
+            }
+
+            if ((type === 'mouseout' || type === 'pointerout') && typeof listener === 'function') {
+                const wrappedListener = function (event) {
+                    if (!event.relatedTarget) return;
+                    return listener.call(this, event);
+                };
+                return nativeAddEventListener.call(this, type, wrappedListener, options);
+            }
+
+            if ((type === 'mousemove' || type === 'pointermove') && typeof listener === 'function') {
+                const clampedListener = function (event) {
+                    const safeX = Math.min(Math.max(event.clientX || 0, 1), lockedWidth - 1);
+                    const safeY = Math.min(Math.max(event.clientY || 0, 1), lockedHeight - 1);
+                    try {
+                        Object.defineProperty(event, 'clientX', { get: () => safeX });
+                        Object.defineProperty(event, 'clientY', { get: () => safeY });
+                    } catch (e) {}
+                    return listener.call(this, event);
+                };
+                return nativeAddEventListener.call(this, type, clampedListener, options);
+            }
+        }
+
         return nativeAddEventListener.call(this, type, listener, options);
     };
 
-    // =========================================================================
-    // PHẦN 2: AUTO BYPASS MÀN HÌNH BÁO QUÁ TẢI / NÂNG VIP AZOTA   (bị lỗi)
-    // =========================================================================
-
-    // =========================================================================
-    // PHẦN 3: MỞ KHÓA BÔI ĐEN VĂN BẢN (ENABLE CSS SELECTION)
-    // =========================================================================
-    function enableCSSSelection() {
-        if (document.getElementById('unlock-selection-style')) return;
-        const style = document.createElement('style');
-        style.id = 'unlock-selection-style';
-        style.textContent = `
-            *, body, div, p, span, h1, h2, h3, h4, h5, h6, label {
-                -webkit-user-select: text !important;
-                -moz-user-select: text !important;
-                -ms-user-select: text !important;
-                user-select: text !important;
-            }
-        `;
-        (document.head || document.documentElement).appendChild(style);
+    const inlineBlockedProps = [
+        'oncopy', 'oncut', 'oncontextmenu', 'onselectstart', 'ondragstart'
+    ];
+    if (CONFIG.antiMouseAndLeaveTracking || isExamSite || CONFIG.signalLoopEnabled) {
+        inlineBlockedProps.push('onblur', 'onvisibilitychange', 'onmouseleave', 'onpointerleave', 'onresize');
     }
 
-    // Chạy các tiến trình quét ngầm
-    window.addEventListener('load', () => {
-        enableCSSSelection();
-        setInterval(() => {
-            enableCSSSelection();
-            autoBypassTrafficLimit();
-        }, 1000);
+    inlineBlockedProps.forEach((prop) => {
+        [window, document].forEach((target) => {
+            try {
+                Object.defineProperty(target, prop, {
+                    get: () => null,
+                    set: () => true,
+                    configurable: false
+                });
+            } catch (e) {}
+        });
+    });
+
+    // =========================================================================
+    // 6. CHỐNG DEBUGGER, INTERVAL BẪY, KHÓA CONSOLE & ẨN EXTENSION
+    // =========================================================================
+    if (CONFIG.antiDevToolsAndConsole) {
+        const origFunction = window.Function;
+        window.Function = function (...args) {
+            if (args.length > 0 && typeof args[args.length - 1] === 'string') {
+                args[args.length - 1] = args[args.length - 1].replace(/debugger\s*;?/g, '');
+            }
+            return origFunction.apply(this, args);
+        };
+        window.Function.prototype = origFunction.prototype;
+
+        const origEval = window.eval;
+        window.eval = function (code) {
+            if (typeof code === 'string') {
+                code = code.replace(/debugger\s*;?/g, '');
+            }
+            return origEval.call(this, code);
+        };
+
+        window.setInterval = function (fn, delay, ...args) {
+            if (typeof fn === 'string' && fn.includes('debugger')) return 0;
+            if (typeof fn === 'function' && fn.toString().includes('debugger')) return 0;
+            return nativeSetInterval(fn, delay, ...args);
+        };
+
+        const noop = () => {};
+        const consoleMethods = [
+            'log', 'warn', 'info', 'error', 'debug', 'table', 'clear',
+            'dir', 'dirxml', 'trace', 'profile', 'profileEnd'
+        ];
+        consoleMethods.forEach((method) => {
+            try {
+                Object.defineProperty(window.console, method, {
+                    value: noop,
+                    writable: false,
+                    configurable: false
+                });
+            } catch (e) {}
+        });
+    }
+
+    if (typeof window.chrome !== 'undefined') {
+        try {
+            Object.defineProperty(window.chrome, 'runtime', { get: () => undefined });
+            Object.defineProperty(window.chrome, 'i18n', { get: () => undefined });
+        } catch (e) {}
+    }
+
+    // =========================================================================
+    // 7. THÍCH NGHI AZOTA: ẨN DẤU HIỆU EXTENSION & UI GIÁM SÁT LẶNG LẼ
+    // =========================================================================
+    function applyAzotaStealthStyles() {
+        const styleId = 'azt-supreme-stealth-style';
+        if (document.getElementById(styleId)) return;
+
+        const rules = [];
+
+        if (CONFIG.hideExtensionDomTraces) {
+            rules.push(`
+                script[src^="chrome-extension://"],
+                script[src^="moz-extension://"],
+                script[src^="safari-extension://"] {
+                    display: none !important;
+                }
+            `);
+        }
+
+        if (CONFIG.hideAzotaMonitoringUI) {
+            rules.push(`
+                app-coazt-tracking-full-screen-event,
+                app-coazt-tracking-visible-event,
+                app-coazt-leave-window-event,
+                .cdk-overlay-pane:has(.snack_warning),
+                .cdk-overlay-pane:has(.mat-mdc-snack-bar-container),
+                mat-snack-bar-container.snack_warning,
+                .snack_warning {
+                    display: none !important;
+                    visibility: hidden !important;
+                    opacity: 0 !important;
+                    pointer-events: none !important;
+                }
+            `);
+        }
+
+        if (CONFIG.unlockCopy) {
+            rules.push(`
+                * {
+                    -webkit-user-select: text !important;
+                    user-select: text !important;
+                    -webkit-touch-callout: default !important;
+                }
+                input, textarea {
+                    user-select: auto !important;
+                }
+            `);
+        }
+
+        if (rules.length > 0) {
+            const style = document.createElement('style');
+            style.id = styleId;
+            style.textContent = rules.join('\n');
+            (document.head || document.documentElement).appendChild(style);
+        }
+    }
+
+    function removeInlineBlocks() {
+        if (!CONFIG.unlockCopy) return;
+        ['oncopy', 'oncut', 'onpaste', 'oncontextmenu', 'onselectstart', 'ondragstart', 'onmousedown'].forEach((attr) => {
+            document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr));
+        });
+    }
+
+    function dismissPopups() {
+        if (!CONFIG.autoDismissModals) return;
+        const btns = document.querySelectorAll('button, [role="button"]');
+        const keywords = ['đóng', 'bỏ qua', 'tiếp tục', 'đã hiểu', 'ok', 'close', 'skip'];
+        btns.forEach((btn) => {
+            const text = (btn.innerText || '').toLowerCase().trim();
+            if (keywords.some((kw) => text === kw) && btn.offsetParent !== null) {
+                btn.click();
+            }
+        });
+    }
+
+    // =========================================================================
+    // 8. ĐỌC & ĐIỀN ĐÁP ÁN AZOTA (TRẮC NGHIỆM + TRẢ LỜI NGẮN / TỰ LUẬN)
+    // =========================================================================
+    function parseAzotaQuestions() {
+        const blocks = Array.from(document.querySelectorAll('.azt-question'));
+        return blocks.map((block, index) => {
+            const label = block.querySelector('.question-standalone-label')?.innerText.replace(/\s+/g, ' ').trim() || `Câu ${index + 1}`;
+            const contentEl = block.querySelector('.question-standalone-content-box azt-dynamic-hook[aztstudenthighlight="content"]');
+            const questionText = contentEl ? contentEl.innerText.trim() : '';
+
+            const options = Array.from(block.querySelectorAll('.item-answer')).map((item) => {
+                const key = item.querySelector('button')?.innerText.trim().toUpperCase() || '';
+                const text = item.querySelector('.answer-content')?.innerText.trim() || '';
+                return { key, text, el: item, btn: item.querySelector('button') };
+            });
+
+            const textarea = block.querySelector('.azt-answer textarea') || null;
+
+            return {
+                index,
+                id: block.dataset.stickyQuestionId || block.id || '',
+                label,
+                questionText,
+                options,
+                textarea
+            };
+        });
+    }
+
+    function fillAzotaAnswers(answersArray) {
+        const questions = parseAzotaQuestions();
+        let filledCount = 0;
+
+        questions.forEach((q, idx) => {
+            const raw = answersArray[idx];
+            if (raw === undefined || raw === null) return;
+            const val = String(raw).trim();
+            if (!val) return;
+
+            if (q.options.length > 0 && /^[A-Da-d]$/.test(val)) {
+                const target = q.options.find((opt) => opt.key === val.toUpperCase());
+                if (target) {
+                    (target.btn || target.el).click();
+                    filledCount++;
+                }
+                return;
+            }
+
+            if (q.textarea) {
+                q.textarea.focus();
+                q.textarea.value = val;
+                q.textarea.dispatchEvent(new Event('input', { bubbles: true }));
+                q.textarea.dispatchEvent(new Event('change', { bubbles: true }));
+                q.textarea.blur();
+                filledCount++;
+            }
+        });
+
+        return filledCount;
+    }
+
+    function clickAzotaSubmitButton() {
+        const buttons = Array.from(document.querySelectorAll('button'));
+        const submitBtn = buttons.find((btn) => /nộp bài/i.test(btn.innerText || ''));
+        if (submitBtn) {
+            submitBtn.click();
+            return true;
+        }
+        return false;
+    }
+
+    // =========================================================================
+    // 9. AUTO-SOLVER (GEMINI AI)
+    // =========================================================================
+    async function autoSolveExam() {
+        if (!CONFIG.useAutoSolver) return;
+        const questions = parseAzotaQuestions();
+        if (!questions.length) {
+            log("Không tìm thấy câu hỏi nào trên trang.", "#ff5555");
+            return;
+        }
+
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${CONFIG.geminiApiKey}`;
+
+        for (let i = 0; i < questions.length; i++) {
+            const q = questions[i];
+            const optLines = q.options.map((o) => `${o.key}. ${o.text}`).join('\n');
+            const prompt = q.options.length > 0
+                ? `Câu hỏi: ${q.questionText}\nĐáp án:\n${optLines}\nChỉ trả về đúng 1 chữ cái A, B, C hoặc D.`
+                : `Câu hỏi: ${q.questionText}\nTrả lời ngắn gọn đáp án cuối cùng (chỉ trả về giá trị đáp án).`;
+
+            try {
+                const res = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: prompt }] }]
+                    })
+                });
+                const data = await res.json();
+                const ans = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+                if (ans) {
+                    fillAzotaAnswers([ ...(Array(i).fill('')), ans ]);
+                }
+                await sleep(1200);
+            } catch (err) {
+                log(`Lỗi AI ở ${q.label}: ${err.message}`, "#ff5555");
+            }
+        }
+    }
+
+    // =========================================================================
+    // KÍCH HOẠT THEO VÒNG ĐỜI TRANG
+    // =========================================================================
+    applyAzotaStealthStyles();
+
+    window.addEventListener('DOMContentLoaded', () => {
+        applyAzotaStealthStyles();
+        removeInlineBlocks();
+        dismissPopups();
+
+        if (document.body) {
+            new MutationObserver(() => {
+                removeInlineBlocks();
+                applyAzotaStealthStyles();
+            }).observe(document.body, { childList: true, subtree: true });
+        }
+
+        nativeSetInterval(dismissPopups, 2000);
+
+        if (CONFIG.useAutoSolver) {
+            setTimeout(autoSolveExam, 3000);
+        }
     });
 })();
