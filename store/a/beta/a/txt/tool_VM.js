@@ -1,8 +1,9 @@
 /* ============================================================
- * VM TOOL — MP4 Catcher (Rayfield UI) v1.4.0
- * Full edition: dynamic player + HLS + blob + obfuscated URL
- * + Quality selector + Toast toggle (default OFF)
- * Hosted on server, loaded by load_VM.js
+ * VM TOOL — MP4 Catcher (Rayfield UI) v1.5.0
+ * FULL EDITION — 15 advanced features
+ * Site filter + Quality groups + Queue + History + Filter
+ * + Multi-select + Shortcuts + Export + Auto-cleanup
+ * + Compact bubble + Browser notif + Retry + Throttle
  * ============================================================ */
 (function () {
     'use strict';
@@ -15,53 +16,124 @@
     /* ============================================================
      * 0. LOAD GUARD
      * ============================================================ */
-    if (win._vmToolLoaded) {
-        console.log('[VM] Tool already loaded, skipping');
-        return;
-    }
+    if (win._vmToolLoaded) { console.log('[VM] already loaded'); return; }
     win._vmToolLoaded = true;
 
     /* ============================================================
-     * 1. STORAGE
+     * 1. SITE FILTER — chặn domain xấu, auto-detect
      * ============================================================ */
-    function safeGetValue(k, fb) {
+    const SITE_BLACKLIST_DEFAULT = [
+        'google.com', 'google.com.vn', 'googleusercontent.com', 'gstatic.com',
+        'gmail.com', 'youtube.com', 'facebook.com', 'fb.com', 'fbcdn.net',
+        'instagram.com', 'twitter.com', 'x.com', 'tiktok.com', 'threads.net',
+        'reddit.com', 'wikipedia.org', 'github.com', 'gitlab.com', 'bitbucket.org',
+        'stackoverflow.com', 'stackexchange.com', 'linkedin.com',
+        'shopee.vn', 'lazada.vn', 'tiki.vn', 'sendo.vn',
+        'amazon.com', 'ebay.com', 'alibaba.com', 'aliexpress.com',
+        'chatgpt.com', 'openai.com', 'claude.ai', 'gemini.google.com', 'copilot.microsoft.com',
+        'zalo.me', 'messenger.com', 'telegram.org', 'discord.com', 'viber.com',
+        'outlook.com', 'office.com', 'microsoft.com', 'apple.com', 'icloud.com',
+        'dropbox.com', 'drive.google.com', 'docs.google.com', 'notion.so',
+        'vnexpress.net', 'dantri.com.vn', 'tuoitre.vn', 'thanhnien.vn', 'vietnamnet.vn',
+        'baomoi.com', '24h.com.vn', 'kenh14.vn', 'zingnews.vn', 'tienphong.vn',
+        'bing.com', 'duckduckgo.com', 'yahoo.com', 'yandex.com', 'baidu.com'
+    ];
+
+    function getHostname() {
+        try { return win.location.hostname.toLowerCase().replace(/^www\./, ''); } catch (e) { return ''; }
+    }
+
+    function safeGet(k, fb) {
         try { if (typeof GM_getValue === 'function') { const v = GM_getValue(SP + k); if (v !== undefined && v !== null) return v; } } catch (e) {}
         try { const r = localStorage.getItem(SP + k); if (r !== null) return JSON.parse(r); } catch (e) {}
         return fb;
     }
-    function safeSetValue(k, v) {
+    function safeSet(k, v) {
         try { if (typeof GM_setValue === 'function') GM_setValue(SP + k, v); } catch (e) {}
         try { localStorage.setItem(SP + k, JSON.stringify(v)); } catch (e) {}
     }
 
+    function matchesDomainList(host, list) {
+        if (!host || !Array.isArray(list)) return false;
+        return list.some(d => host === d || host.endsWith('.' + d));
+    }
+
+    function isSiteBlocked() {
+        const host = getHostname();
+        const userWL = safeGet('siteWhitelist', []) || [];
+        if (matchesDomainList(host, userWL)) return false;
+        const userBL = safeGet('siteBlacklist', []) || [];
+        if (matchesDomainList(host, userBL)) return true;
+        if (safeGet('useDefaultBlacklist', true) && matchesDomainList(host, SITE_BLACKLIST_DEFAULT)) return true;
+        return false;
+    }
+
+    if (isSiteBlocked()) {
+        console.log('[VM] Site blocked:', getHostname());
+        return;
+    }
+
+    /* ============================================================
+     * 2. AUTO-DETECT — chỉ bật khi trang có video
+     * ============================================================ */
+    const autoDetectMode = safeGet('autoDetectMode', true);
+
+    function pageHasVideoHint() {
+        try {
+            if (document.querySelector('video, source[src*=".mp4"], source[src*=".m3u8"]')) return true;
+            if (document.querySelector('meta[property="og:video"], meta[property="og:video:url"], meta[name="twitter:player:stream"]')) return true;
+            const url = win.location.href.toLowerCase();
+            if (/\/(watch|video|videos|play|stream|phim|clip|movie|episode|xem|embed)\b/.test(url)) return true;
+            const scripts = document.querySelectorAll('script:not([src])');
+            for (const s of scripts) {
+                const txt = s.textContent || '';
+                if (/(video_url|videoUrl|video_alt_url|xnConf|jwplayer|plyr|videojs|fluidplayer|hls|m3u8|\.mp4)/i.test(txt)) return true;
+            }
+            return false;
+        } catch (e) { return false; }
+    }
+
+    /* ============================================================
+     * 3. APP STATE
+     * ============================================================ */
     const appState = {
-        autoDownload: safeGetValue('autoDownload', false),
-        requireToken: safeGetValue('requireToken', false),
-        silent: safeGetValue('silent', false),
-        soundOnDone: safeGetValue('soundOnDone', true),
-        theme: safeGetValue('theme', 'Neon'),
-        bubbleSize: safeGetValue('bubbleSize', 10),
-        lockSize: safeGetValue('lockSize', false),
-        transparencyPct: safeGetValue('transparencyPct', 4),
-        colors: { bg: '#0a0e1a', topbar: '#111827', rail: '#152033', accent: '#00d4ff', ...(safeGetValue('colors', {}) || {}) },
-        winSize: safeGetValue('winSize', { width: 510, height: 540 }),
-        flags: safeGetValue('flags', {}) || {},
-        htmlScanEnabled: safeGetValue('htmlScanEnabled', true),
-        htmlScanInterval: safeGetValue('htmlScanInterval', 3000),
-        responseScanEnabled: safeGetValue('responseScanEnabled', true),
-        autoRetryScan: safeGetValue('autoRetryScan', true),
-        mediaHookEnabled: safeGetValue('mediaHookEnabled', true),
-        blobHookEnabled: safeGetValue('blobHookEnabled', true),
-        hlsEnabled: safeGetValue('hlsEnabled', true),
-        decodeObfuscated: safeGetValue('decodeObfuscated', true),
-        sendReferer: safeGetValue('sendReferer', true),
-        // 🆕 v1.4
-        showToast: safeGetValue('showToast', false),
-        groupByQuality: safeGetValue('groupByQuality', true)
+        autoDownload: safeGet('autoDownload', false),
+        requireToken: safeGet('requireToken', false),
+        silent: safeGet('silent', false),
+        soundOnDone: safeGet('soundOnDone', true),
+        theme: safeGet('theme', 'Neon'),
+        bubbleSize: safeGet('bubbleSize', 10),
+        lockSize: safeGet('lockSize', false),
+        transparencyPct: safeGet('transparencyPct', 4),
+        colors: { bg: '#0a0e1a', topbar: '#111827', rail: '#152033', accent: '#00d4ff', ...(safeGet('colors', {}) || {}) },
+        winSize: safeGet('winSize', { width: 510, height: 540 }),
+        flags: safeGet('flags', {}) || {},
+        htmlScanEnabled: safeGet('htmlScanEnabled', true),
+        htmlScanInterval: safeGet('htmlScanInterval', 3000),
+        responseScanEnabled: safeGet('responseScanEnabled', true),
+        autoRetryScan: safeGet('autoRetryScan', true),
+        mediaHookEnabled: safeGet('mediaHookEnabled', true),
+        blobHookEnabled: safeGet('blobHookEnabled', true),
+        hlsEnabled: safeGet('hlsEnabled', true),
+        decodeObfuscated: safeGet('decodeObfuscated', true),
+        sendReferer: safeGet('sendReferer', true),
+        showToast: safeGet('showToast', false),
+        groupByQuality: safeGet('groupByQuality', true),
+        useDownloadQueue: safeGet('useDownloadQueue', true),
+        useDefaultBlacklist: safeGet('useDefaultBlacklist', true),
+        autoDetectMode: safeGet('autoDetectMode', true),
+        keyboardShortcuts: safeGet('keyboardShortcuts', true),
+        compactMode: safeGet('compactMode', false),
+        autoCleanup: safeGet('autoCleanup', true),
+        maxLinks: safeGet('maxLinks', 100),
+        maxConcurrent: safeGet('maxConcurrent', 2),
+        throttleMs: safeGet('throttleMs', 300),
+        maxRetries: safeGet('maxRetries', 2),
+        browserNotif: safeGet('browserNotif', false)
     };
 
     /* ============================================================
-     * 2. MP4 CATCHER CORE
+     * 4. MP4 CORE
      * ============================================================ */
     const mp4State = {
         links: [],
@@ -100,23 +172,16 @@
         } catch (e) { return false; }
     }
 
-    /* ============================================================
-     * 🆕 v1.4 — PARSE CHẤT LƯỢNG
-     * ============================================================ */
     function parseQualityFromUrl(url) {
         try {
             const u = new URL(url, win.location.href);
-            const path = u.pathname.toLowerCase();
-            const qs = u.search.toLowerCase();
-
+            const path = u.pathname.toLowerCase(), qs = u.search.toLowerCase();
             let m = path.match(/(\d{3,4})p/i) || qs.match(/(\d{3,4})p/i);
             if (m) return { label: m[1] + 'p', height: parseInt(m[1]) };
-
             if (/4k|uhd/i.test(path) || /4k|uhd/i.test(qs)) return { label: '4K', height: 2160 };
             if (/fhd/i.test(path) || /fhd/i.test(qs)) return { label: '1080p', height: 1080 };
             if (/\bhd\b/i.test(path) || /\bhd\b/i.test(qs)) return { label: '720p', height: 720 };
             if (/\bsd\b/i.test(path) || /\bsd\b/i.test(qs)) return { label: '480p', height: 480 };
-
             const alt = u.searchParams.get('alt');
             if (alt) {
                 const map = { '1': { label: '480p', height: 480 }, '2': { label: '720p', height: 720 }, '3': { label: '1080p', height: 1080 } };
@@ -124,9 +189,7 @@
                 return { label: 'Alt ' + alt, height: 0 };
             }
             return { label: 'Unknown', height: 0 };
-        } catch (e) {
-            return { label: 'Unknown', height: 0 };
-        }
+        } catch (e) { return { label: 'Unknown', height: 0 }; }
     }
 
     function getBaseKey(url) {
@@ -136,20 +199,18 @@
             base = base.replace(/_\d{3,4}p(?=\.mp4)/i, '');
             base = base.replace(/\/(hd|sd|4k|fhd|uhd)\//i, '/');
             return base;
-        } catch (e) {
-            return url;
-        }
+        } catch (e) { return url; }
     }
 
-    function getQualityGroups() {
+    function getQualityGroups(sourceList) {
+        const list = sourceList || mp4State.links;
         const groups = new Map();
-        for (const item of mp4State.links) {
+        for (const item of list) {
             const key = getBaseKey(item.url);
-            if (!groups.has(key)) {
-                groups.set(key, { key, title: item.name, variants: [] });
-            }
+            if (!groups.has(key)) groups.set(key, { key, title: item.name, variants: [] });
             const g = groups.get(key);
-            g.variants.push({ ...item, quality: item.quality || parseQualityFromUrl(item.url).label, qualityHeight: item.qualityHeight || parseQualityFromUrl(item.url).height });
+            const q = item.quality ? { label: item.quality, height: item.qualityHeight || 0 } : parseQualityFromUrl(item.url);
+            g.variants.push({ ...item, quality: q.label, qualityHeight: q.height });
         }
         for (const g of groups.values()) {
             g.variants.sort((a, b) => (b.qualityHeight || 0) - (a.qualityHeight || 0));
@@ -158,47 +219,129 @@
         return Array.from(groups.values());
     }
 
-    function addMp4Link(url, source = 'unknown', type = 'mp4') {
-        if (!url || typeof url !== 'string') return false;
-        let cleanUrl = decodeHtmlEntities(url.trim());
-        let fullUrl = cleanUrl;
-        try { fullUrl = new URL(cleanUrl, win.location.href).href; } catch (e) { return false; }
+    /* ============================================================
+     * 5. HISTORY
+     * ============================================================ */
+    const historyState = {
+        items: safeGet('history', []) || [],
+        maxSize: 500,
+        domain: getHostname()
+    };
 
-        const isMp4 = mp4State.regex.test(fullUrl);
-        const isHls = mp4State.hlsRegex.test(fullUrl);
-        if (!isMp4 && !isHls) return false;
-        if (mp4State.seenUrls.has(fullUrl)) return false;
-        if (appState.requireToken && !hasToken(fullUrl)) return false;
-
-        mp4State.seenUrls.add(fullUrl);
-        const quality = parseQualityFromUrl(fullUrl);
-        const item = {
-            url: fullUrl,
-            name: guessMp4Name(fullUrl),
-            time: new Date().toLocaleTimeString(),
-            source,
-            type: isHls ? 'hls' : 'mp4',
-            quality: quality.label,
-            qualityHeight: quality.height
+    function addToHistory(item) {
+        const entry = {
+            url: item.url, name: item.name, quality: item.quality || 'Unknown',
+            source: item.source || '', time: item.time || new Date().toLocaleTimeString(),
+            date: Date.now(), domain: historyState.domain
         };
-        mp4State.links.push(item);
-        refreshMp4UI();
-
-        if (appState.showToast) {
-            notify({
-                Title: '🎬 Bắt ' + (isHls ? 'HLS' : 'MP4') + ' ' + quality.label,
-                Content: `${item.name}\n[${source}]`,
-                Duration: 2.5,
-                _force: true
-            });
-        }
-
-        if (appState.autoDownload) downloadMp4(item.url, item.name);
-        return true;
+        if (historyState.items.some(x => x.url === entry.url)) return;
+        historyState.items.unshift(entry);
+        if (historyState.items.length > historyState.maxSize) historyState.items = historyState.items.slice(0, historyState.maxSize);
+        safeSet('history', historyState.items);
     }
 
     /* ============================================================
-     * 3. DOWNLOAD
+     * 6. DOWNLOAD QUEUE
+     * ============================================================ */
+    const dlQueue = {
+        items: [], processing: false,
+        maxConcurrent: appState.maxConcurrent,
+        throttleMs: appState.throttleMs,
+        maxRetries: appState.maxRetries
+    };
+
+    function getQueueStats() {
+        return {
+            total: dlQueue.items.length,
+            done: dlQueue.items.filter(x => x.status === 'done').length,
+            error: dlQueue.items.filter(x => x.status === 'error').length,
+            pending: dlQueue.items.filter(x => x.status === 'pending').length,
+            downloading: dlQueue.items.filter(x => x.status === 'downloading').length
+        };
+    }
+
+    function addToQueue(url, name) {
+        if (dlQueue.items.some(x => x.url === url && x.status !== 'error')) return false;
+        const id = Date.now() + Math.random();
+        dlQueue.items.push({ id, url, name: name || guessMp4Name(url), status: 'pending', progress: 0, error: null, retryCount: 0 });
+        refreshQueueUI();
+        processQueue();
+        return true;
+    }
+
+    async function processQueue() {
+        if (dlQueue.processing) return;
+        dlQueue.processing = true;
+        while (true) {
+            const downloading = dlQueue.items.filter(x => x.status === 'downloading');
+            if (downloading.length >= dlQueue.maxConcurrent) { await new Promise(r => setTimeout(r, 500)); continue; }
+            const next = dlQueue.items.find(x => x.status === 'pending');
+            if (!next) {
+                if (dlQueue.items.filter(x => x.status === 'downloading').length === 0) break;
+                await new Promise(r => setTimeout(r, 500));
+                continue;
+            }
+            next.status = 'downloading';
+            refreshQueueUI();
+            downloadFromQueue(next);
+            await new Promise(r => setTimeout(r, dlQueue.throttleMs));
+        }
+        dlQueue.processing = false;
+        refreshQueueUI();
+    }
+
+    function downloadFromQueue(item) {
+        if (!_gmRequest) { item.status = 'error'; item.error = 'No GM_xmlhttpRequest'; refreshQueueUI(); return; }
+        const failAndRetry = (reason) => {
+            item.error = reason;
+            if (item.retryCount < dlQueue.maxRetries) {
+                item.retryCount++;
+                item.status = 'pending'; item.progress = 0;
+                setTimeout(() => processQueue(), 2000);
+            } else { item.status = 'error'; }
+            refreshQueueUI();
+        };
+        _gmRequest({
+            method: 'GET', url: item.url, headers: buildDownloadHeaders(),
+            responseType: 'blob',
+            onprogress: (e) => {
+                if (e.lengthComputable) { item.progress = Math.round((e.loaded / e.total) * 100); refreshQueueUI(); }
+            },
+            onload: (res) => {
+                if (res.status >= 200 && res.status < 400 && res.response) {
+                    try {
+                        const blobUrl = URL.createObjectURL(res.response);
+                        triggerBlobDownload(blobUrl, item.name);
+                        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+                        item.status = 'done'; item.progress = 100;
+                        playDoneSound();
+                        browserNotify('✅ Tải xong', item.name);
+                    } catch (e) { failAndRetry('blob fail'); }
+                } else { failAndRetry('HTTP ' + res.status); }
+                refreshQueueUI();
+            },
+            onerror: () => failAndRetry('network'),
+            ontimeout: () => failAndRetry('timeout')
+        });
+    }
+
+    function retryQueueItem(id) {
+        const item = dlQueue.items.find(x => x.id === id);
+        if (!item) return;
+        item.status = 'pending'; item.progress = 0; item.error = null; item.retryCount = 0;
+        refreshQueueUI(); processQueue();
+    }
+
+    function clearQueue() {
+        dlQueue.items = dlQueue.items.filter(x => x.status === 'downloading');
+        refreshQueueUI();
+    }
+
+    let _refreshQueueUI = () => {};
+    function refreshQueueUI() { _refreshQueueUI(); }
+
+    /* ============================================================
+     * 7. DOWNLOAD FUNCTIONS
      * ============================================================ */
     function buildDownloadHeaders() {
         const headers = {};
@@ -212,7 +355,8 @@
     function downloadMp4(url, name) {
         const isHls = mp4State.hlsRegex.test(url);
         if (isHls && appState.hlsEnabled) { downloadHls(url, name); return; }
-
+        if (appState.useDownloadQueue) { addToQueue(url, name); return; }
+        // Direct download fallback
         if (_gmRequest && appState.sendReferer) {
             if (appState.showToast) notify({ Title: '⬇️ Đang tải', Content: name, Duration: 2, _force: true });
             _gmRequest({
@@ -226,30 +370,12 @@
                             playDoneSound();
                             showStatus(`✅ Đã tải: ${name}`);
                         } catch (e) { fallbackDownload(url, name); }
-                    } else {
-                        notify({ Title: '❌ HTTP ' + res.status, Content: 'Thử fallback...', Duration: 3, _force: true });
-                        fallbackDownload(url, name);
-                    }
+                    } else { fallbackDownload(url, name); }
                 },
-                onerror: () => { notify({ Title: '❌ Lỗi mạng', Content: 'Thử fallback...', Duration: 3, _force: true }); fallbackDownload(url, name); },
+                onerror: () => fallbackDownload(url, name),
                 ontimeout: () => fallbackDownload(url, name)
             });
             return;
-        }
-
-        if (typeof _gmDownload === 'function') {
-            try {
-                _gmDownload({
-                    url, name: name || guessMp4Name(url), saveAs: false,
-                    headers: buildDownloadHeaders(),
-                    onerror: (err) => {
-                        const msg = err?.details || err?.error || 'download failed';
-                        notify({ Title: '❌ Tải lỗi', Content: msg, Duration: 4, _force: true });
-                        fallbackDownload(url, name);
-                    }
-                });
-                return;
-            } catch (e) { fallbackDownload(url, name); return; }
         }
         fallbackDownload(url, name);
     }
@@ -268,16 +394,15 @@
     }
 
     /* ============================================================
-     * 4. HLS DOWNLOADER
+     * 8. HLS DOWNLOADER
      * ============================================================ */
     async function downloadHls(m3u8Url, baseName) {
         if (!_gmRequest) { fallbackDownload(m3u8Url, baseName); return; }
-        notify({ Title: '🎞️ HLS Detected', Content: 'Đang phân tích playlist...', Duration: 3, _force: true });
+        notify({ Title: '🎞️ HLS', Content: 'Đang phân tích...', Duration: 3, _force: true });
         try {
             const playlist = await gmGetText(m3u8Url);
             const lines = playlist.split(/\r?\n/);
             let currentVariant = null;
-
             for (let i = 0; i < lines.length; i++) {
                 const line = lines[i].trim();
                 if (line.startsWith('#EXT-X-STREAM-INF')) {
@@ -285,76 +410,52 @@
                     if (next && !next.startsWith('#')) { currentVariant = new URL(next, m3u8Url).href; break; }
                 }
             }
-            if (currentVariant) {
-                notify({ Title: '🎞️ HLS Variant', Content: 'Chọn stream tốt nhất...', Duration: 2, _force: true });
-                return downloadHls(currentVariant, baseName);
-            }
-
+            if (currentVariant) return downloadHls(currentVariant, baseName);
             const segments = [];
-            for (const line of lines) {
-                const t = line.trim();
-                if (t && !t.startsWith('#')) segments.push(new URL(t, m3u8Url).href);
-            }
-            if (segments.length === 0) {
-                notify({ Title: '⚠️ HLS', Content: 'Không tìm thấy segment nào', Duration: 4, _force: true });
-                return;
-            }
-
-            notify({ Title: '⬇️ HLS Download', Content: `${segments.length} segments...`, Duration: 3, _force: true });
+            for (const line of lines) { const t = line.trim(); if (t && !t.startsWith('#')) segments.push(new URL(t, m3u8Url).href); }
+            if (segments.length === 0) { notify({ Title: '⚠️ HLS', Content: 'Không có segment', Duration: 4, _force: true }); return; }
+            notify({ Title: '⬇️ HLS', Content: `${segments.length} segments...`, Duration: 3, _force: true });
             showStatus(`Đang tải HLS: 0/${segments.length}`);
-
             const buffers = [];
             for (let i = 0; i < segments.length; i++) {
-                try {
-                    const buf = await gmGetBuffer(segments[i], buildDownloadHeaders());
-                    buffers.push(buf);
-                    showStatus(`Đang tải HLS: ${i + 1}/${segments.length}`);
-                } catch (e) { console.error('[HLS] Segment fail:', segments[i], e); }
+                try { const buf = await gmGetBuffer(segments[i], buildDownloadHeaders()); buffers.push(buf); showStatus(`Đang tải HLS: ${i + 1}/${segments.length}`); }
+                catch (e) { console.error('[HLS] fail:', segments[i], e); }
             }
-            const totalBytes = buffers.reduce((s, b) => s + b.byteLength, 0);
-            const merged = new Uint8Array(totalBytes);
+            const total = buffers.reduce((s, b) => s + b.byteLength, 0);
+            const merged = new Uint8Array(total);
             let offset = 0;
             for (const b of buffers) { merged.set(new Uint8Array(b), offset); offset += b.byteLength; }
-
             const blob = new Blob([merged], { type: 'video/mp2t' });
             const blobUrl = URL.createObjectURL(blob);
-            const cleanName = (baseName || 'hls_video').replace(/\.m3u8$/i, '') + '.ts';
+            const cleanName = (baseName || 'hls').replace(/\.m3u8$/i, '') + '.ts';
             triggerBlobDownload(blobUrl, cleanName);
             setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
             playDoneSound();
-            showStatus(`✅ HLS xong: ${cleanName} (${(totalBytes / 1024 / 1024).toFixed(1)}MB)`);
-        } catch (err) {
-            notify({ Title: '❌ HLS lỗi', Content: String(err?.message || err), Duration: 5, _force: true });
-        }
+            showStatus(`✅ HLS: ${cleanName}`);
+        } catch (err) { notify({ Title: '❌ HLS lỗi', Content: String(err?.message || err), Duration: 5, _force: true }); }
     }
 
     function gmGetText(url) {
         return new Promise((resolve, reject) => {
-            _gmRequest({
-                method: 'GET', url, headers: buildDownloadHeaders(),
+            _gmRequest({ method: 'GET', url, headers: buildDownloadHeaders(),
                 onload: r => r.status < 400 ? resolve(r.responseText) : reject(new Error('HTTP ' + r.status)),
-                onerror: () => reject(new Error('network')), ontimeout: () => reject(new Error('timeout'))
-            });
+                onerror: () => reject(new Error('network')), ontimeout: () => reject(new Error('timeout')) });
         });
     }
-
     function gmGetBuffer(url, headers = {}) {
         return new Promise((resolve, reject) => {
-            _gmRequest({
-                method: 'GET', url, headers, responseType: 'arraybuffer',
+            _gmRequest({ method: 'GET', url, headers, responseType: 'arraybuffer',
                 onload: r => r.status < 400 ? resolve(r.response) : reject(new Error('HTTP ' + r.status)),
-                onerror: () => reject(new Error('network')), ontimeout: () => reject(new Error('timeout'))
-            });
+                onerror: () => reject(new Error('network')), ontimeout: () => reject(new Error('timeout')) });
         });
     }
 
     /* ============================================================
-     * 5. MEDIA ELEMENT HOOK
+     * 9. MEDIA HOOK
      * ============================================================ */
     (function hookMediaElement() {
         if (!appState.mediaHookEnabled || win._vmMediaHooked) return;
         win._vmMediaHooked = true;
-
         try {
             const desc = Object.getOwnPropertyDescriptor(win.HTMLMediaElement.prototype, 'src');
             if (desc && desc.set) {
@@ -371,7 +472,6 @@
                     }
                 });
             }
-
             const origSetAttr = win.Element.prototype.setAttribute;
             win.Element.prototype.setAttribute = function (name, value) {
                 try {
@@ -384,7 +484,6 @@
                 } catch (e) {}
                 return origSetAttr.call(this, name, value);
             };
-
             const origLoad = win.HTMLMediaElement.prototype.load;
             win.HTMLMediaElement.prototype.load = function () {
                 try {
@@ -393,7 +492,6 @@
                 } catch (e) {}
                 return origLoad.apply(this, arguments);
             };
-
             const origPlay = win.HTMLMediaElement.prototype.play;
             win.HTMLMediaElement.prototype.play = function () {
                 try {
@@ -406,13 +504,12 @@
     })();
 
     /* ============================================================
-     * 6. BLOB URL HOOK
+     * 10. BLOB HOOK
      * ============================================================ */
     const _blobMap = new WeakMap();
     (function hookBlob() {
         if (!appState.blobHookEnabled || win._vmBlobHooked) return;
         win._vmBlobHooked = true;
-
         try {
             const origCreate = win.URL.createObjectURL;
             win.URL.createObjectURL = function (obj) {
@@ -424,10 +521,7 @@
                             addMp4Link(blobUrl, 'blob-create', 'blob');
                             if (appState.autoDownload) {
                                 const origRevoke = win.URL.revokeObjectURL;
-                                win.URL.revokeObjectURL = function (u) {
-                                    if (u === blobUrl) return;
-                                    return origRevoke.call(this, u);
-                                };
+                                win.URL.revokeObjectURL = function (u) { if (u === blobUrl) return; return origRevoke.call(this, u); };
                             }
                         }
                     }
@@ -438,7 +532,7 @@
     })();
 
     /* ============================================================
-     * 7. OBFUSCATED URL DECODER
+     * 11. OBFUSCATED DECODER
      * ============================================================ */
     function tryDecodeBase64(str) {
         try {
@@ -448,7 +542,6 @@
             return null;
         } catch (e) { return null; }
     }
-
     function tryDecodeHex(str) {
         try {
             if (!/^[0-9a-fA-F]+$/.test(str) || str.length % 2 !== 0) return null;
@@ -458,7 +551,6 @@
             return null;
         } catch (e) { return null; }
     }
-
     function decodeObfuscatedUrls(text) {
         if (!appState.decodeObfuscated || !text) return 0;
         let added = 0;
@@ -484,12 +576,11 @@
     }
 
     /* ============================================================
-     * 8. HTML / TEXT SCANNER
+     * 12. HTML SCANNER
      * ============================================================ */
     function scanTextForMp4(text, source = 'text-scan') {
         if (!text || typeof text !== 'string') return 0;
         let added = 0;
-
         try {
             const absMatches = text.match(mp4State.urlExtractRegex);
             if (absMatches) for (const m of absMatches) {
@@ -497,7 +588,6 @@
                 if (addMp4Link(cleaned, source)) added++;
             }
         } catch (e) {}
-
         try {
             const hlsMatches = text.match(mp4State.hlsExtractRegex);
             if (hlsMatches) for (const m of hlsMatches) {
@@ -505,40 +595,25 @@
                 if (addMp4Link(cleaned, source + '-hls')) added++;
             }
         } catch (e) {}
-
         try {
             mp4State.relUrlExtractRegex.lastIndex = 0;
             let m;
-            while ((m = mp4State.relUrlExtractRegex.exec(text)) !== null) {
-                if (m[1] && addMp4Link(m[1], source + '-rel')) added++;
-            }
+            while ((m = mp4State.relUrlExtractRegex.exec(text)) !== null) { if (m[1] && addMp4Link(m[1], source + '-rel')) added++; }
         } catch (e) {}
-
         try {
             mp4State.relHlsExtractRegex.lastIndex = 0;
             let m;
-            while ((m = mp4State.relHlsExtractRegex.exec(text)) !== null) {
-                if (m[1] && addMp4Link(m[1], source + '-rel-hls')) added++;
-            }
+            while ((m = mp4State.relHlsExtractRegex.exec(text)) !== null) { if (m[1] && addMp4Link(m[1], source + '-rel-hls')) added++; }
         } catch (e) {}
-
         try {
             const escMatches = text.match(mp4State.escapedUrlRegex);
-            if (escMatches) for (const m of escMatches) {
-                const cleaned = decodeHtmlEntities(m);
-                if (addMp4Link(cleaned, source + ':escaped')) added++;
-            }
+            if (escMatches) for (const m of escMatches) { const cleaned = decodeHtmlEntities(m); if (addMp4Link(cleaned, source + ':escaped')) added++; }
         } catch (e) {}
-
         try {
             mp4State.confKeyRegex.lastIndex = 0;
             let cm;
-            while ((cm = mp4State.confKeyRegex.exec(text)) !== null) {
-                const cleaned = decodeHtmlEntities(cm[1]);
-                if (addMp4Link(cleaned, source + ':conf')) added++;
-            }
+            while ((cm = mp4State.confKeyRegex.exec(text)) !== null) { const cleaned = decodeHtmlEntities(cm[1]); if (addMp4Link(cleaned, source + ':conf')) added++; }
         } catch (e) {}
-
         added += decodeObfuscatedUrls(text);
         return added;
     }
@@ -546,63 +621,69 @@
     function scanPageHTML(source = 'html-scan') {
         if (!appState.htmlScanEnabled) return 0;
         let added = 0;
-
-        try {
-            const html = document.documentElement?.innerHTML;
-            if (html) added += scanTextForMp4(html, source);
-        } catch (e) {}
-
-        try {
-            document.querySelectorAll('script:not([src])').forEach(s => {
-                if (s.textContent) added += scanTextForMp4(s.textContent, source + ':script');
-            });
-        } catch (e) {}
-
+        try { const html = document.documentElement?.innerHTML; if (html) added += scanTextForMp4(html, source); } catch (e) {}
+        try { document.querySelectorAll('script:not([src])').forEach(s => { if (s.textContent) added += scanTextForMp4(s.textContent, source + ':script'); }); } catch (e) {}
         try {
             document.querySelectorAll('[data-src], [data-url], [data-video], [data-mp4], [data-file], [data-href], [data-link]').forEach(el => {
                 ['data-src', 'data-url', 'data-video', 'data-mp4', 'data-file', 'data-href', 'data-link'].forEach(attr => {
                     const v = el.getAttribute(attr);
-                    if (v && (mp4State.regex.test(v) || mp4State.hlsRegex.test(v))) {
-                        if (addMp4Link(v, source + ':data-attr')) added++;
-                    }
+                    if (v && (mp4State.regex.test(v) || mp4State.hlsRegex.test(v))) { if (addMp4Link(v, source + ':data-attr')) added++; }
                 });
             });
         } catch (e) {}
-
         try {
             document.querySelectorAll('meta[content], link[href]').forEach(el => {
                 const v = el.getAttribute('content') || el.getAttribute('href');
-                if (v && (mp4State.regex.test(v) || mp4State.hlsRegex.test(v))) {
-                    if (addMp4Link(v, source + ':meta')) added++;
-                }
+                if (v && (mp4State.regex.test(v) || mp4State.hlsRegex.test(v))) { if (addMp4Link(v, source + ':meta')) added++; }
             });
         } catch (e) {}
-
         try {
             const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_COMMENT);
             let node;
-            while ((node = walker.nextNode())) {
-                if (node.nodeValue) added += scanTextForMp4(node.nodeValue, source + ':comment');
-            }
+            while ((node = walker.nextNode())) { if (node.nodeValue) added += scanTextForMp4(node.nodeValue, source + ':comment'); }
         } catch (e) {}
-
         try {
             document.querySelectorAll('video, source').forEach(el => {
                 if (el.src && addMp4Link(el.src, source + ':video-el')) added++;
                 if (el.currentSrc && addMp4Link(el.currentSrc, source + ':video-cursrc')) added++;
             });
         } catch (e) {}
-
         return added;
     }
 
     /* ============================================================
-     * 9. NETWORK HOOKS
+     * 13. ADD LINK
+     * ============================================================ */
+    function addMp4Link(url, source = 'unknown', type = 'mp4') {
+        if (!url || typeof url !== 'string') return false;
+        let cleanUrl = decodeHtmlEntities(url.trim());
+        let fullUrl = cleanUrl;
+        try { fullUrl = new URL(cleanUrl, win.location.href).href; } catch (e) { return false; }
+        const isMp4 = mp4State.regex.test(fullUrl);
+        const isHls = mp4State.hlsRegex.test(fullUrl);
+        if (!isMp4 && !isHls) return false;
+        if (mp4State.seenUrls.has(fullUrl)) return false;
+        if (appState.requireToken && !hasToken(fullUrl)) return false;
+        mp4State.seenUrls.add(fullUrl);
+        const quality = parseQualityFromUrl(fullUrl);
+        const item = {
+            url: fullUrl, name: guessMp4Name(fullUrl), time: new Date().toLocaleTimeString(),
+            source, type: isHls ? 'hls' : 'mp4', quality: quality.label, qualityHeight: quality.height
+        };
+        mp4State.links.push(item);
+        addToHistory(item);
+        refreshMp4UI();
+        if (appState.showToast) notify({ Title: '🎬 Bắt ' + (isHls ? 'HLS' : 'MP4') + ' ' + quality.label, Content: `${item.name}\n[${source}]`, Duration: 2.5, _force: true });
+        if (appState.autoDownload) downloadMp4(item.url, item.name);
+        return true;
+    }
+
+    /* ============================================================
+     * 14. NETWORK HOOKS
      * ============================================================ */
     (function hookNetwork() {
         if (win._vmNetworkHooked) return;
         win._vmNetworkHooked = true;
-
         const origFetch = win.fetch;
         if (typeof origFetch === 'function') {
             win.fetch = function(...args) {
@@ -612,33 +693,23 @@
                     if (reqUrl && mp4State.regex.test(reqUrl)) addMp4Link(reqUrl, 'fetch-url');
                     if (reqUrl && mp4State.hlsRegex.test(reqUrl)) addMp4Link(reqUrl, 'fetch-url-hls');
                 } catch (e) {}
-
                 const promise = origFetch.apply(this, args);
                 if (appState.responseScanEnabled) {
                     promise.then(response => {
                         try {
                             const ct = (response.headers.get('content-type') || '').toLowerCase();
-                            const isTextLike = ct.includes('text/html') || ct.includes('text/plain') ||
-                                              ct.includes('application/json') || ct.includes('javascript') ||
-                                              ct.includes('text/javascript') || ct.includes('mpegurl');
-                            if (isTextLike) {
-                                response.clone().text().then(txt => {
-                                    if (txt.length < 5000000) scanTextForMp4(txt, 'fetch-response');
-                                }).catch(() => {});
-                            }
+                            const isTextLike = ct.includes('text/html') || ct.includes('text/plain') || ct.includes('application/json') || ct.includes('javascript') || ct.includes('text/javascript') || ct.includes('mpegurl');
+                            if (isTextLike) response.clone().text().then(txt => { if (txt.length < 5000000) scanTextForMp4(txt, 'fetch-response'); }).catch(() => {});
                         } catch (e) {}
                     }).catch(() => {});
                 }
                 return promise;
             };
         }
-
         const OrigXHR = win.XMLHttpRequest;
         function PatchedXHR() {
             const xhr = new OrigXHR();
-            const origOpen = xhr.open;
-            const origSend = xhr.send;
-
+            const origOpen = xhr.open, origSend = xhr.send;
             xhr.open = function(m, u, ...rest) {
                 try {
                     if (u && mp4State.regex.test(u)) addMp4Link(u, 'xhr-url');
@@ -646,15 +717,12 @@
                 } catch (e) {}
                 return origOpen.apply(this, [m, u, ...rest]);
             };
-
             xhr.send = function(...args) {
                 if (appState.responseScanEnabled) {
                     xhr.addEventListener('load', function() {
                         try {
                             if (xhr.responseType === '' || xhr.responseType === 'text') {
-                                if (typeof xhr.responseText === 'string' && xhr.responseText.length < 5000000) {
-                                    scanTextForMp4(xhr.responseText, 'xhr-response');
-                                }
+                                if (typeof xhr.responseText === 'string' && xhr.responseText.length < 5000000) scanTextForMp4(xhr.responseText, 'xhr-response');
                             }
                         } catch (e) {}
                     });
@@ -668,7 +736,7 @@
     })();
 
     /* ============================================================
-     * 10. DOM OBSERVER
+     * 15. DOM OBSERVER
      * ============================================================ */
     (function hookDom() {
         const scan = (node) => {
@@ -693,15 +761,9 @@
         };
         const start = () => {
             const obs = new MutationObserver(muts => {
-                for (const m of muts) {
-                    m.addedNodes.forEach(scan);
-                    if (m.type === 'attributes') scan(m.target);
-                }
+                for (const m of muts) { m.addedNodes.forEach(scan); if (m.type === 'attributes') scan(m.target); }
             });
-            obs.observe(document.documentElement, {
-                childList: true, subtree: true,
-                attributes: true, attributeFilter: ['src', 'href', 'data-src']
-            });
+            obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href', 'data-src'] });
             scan(document.documentElement);
             setTimeout(() => scanPageHTML('initial-scan'), 500);
         };
@@ -710,7 +772,7 @@
     })();
 
     /* ============================================================
-     * 11. AUTO-RETRY SCAN
+     * 16. AUTO-RETRY SCAN
      * ============================================================ */
     (function startAutoRetryScan() {
         if (!appState.autoRetryScan) return;
@@ -718,15 +780,13 @@
         delays.forEach((d, i) => {
             setTimeout(() => {
                 const added = scanPageHTML(`auto-retry-${i}`);
-                if (added > 0 && appState.showToast) {
-                    notify({ Title: '🔄 Auto-retry', Content: `Lần ${i + 1}: +${added} link`, Duration: 2, _force: true });
-                }
+                if (added > 0 && appState.showToast) notify({ Title: '🔄 Auto-retry', Content: `Lần ${i + 1}: +${added} link`, Duration: 2, _force: true });
             }, d);
         });
     })();
 
     /* ============================================================
-     * 12. PERIODIC HTML SCANNER
+     * 17. PERIODIC SCAN
      * ============================================================ */
     (function startPeriodicHTMLScan() {
         const run = () => { if (appState.htmlScanEnabled) scanPageHTML('periodic-scan'); };
@@ -735,7 +795,23 @@
     })();
 
     /* ============================================================
-     * 13. THEMES
+     * 18. AUTO-CLEANUP
+     * ============================================================ */
+    const autoCleanup = { enabled: appState.autoCleanup, maxLinks: appState.maxLinks };
+    function runCleanup() {
+        if (!autoCleanup.enabled) return;
+        if (mp4State.links.length > autoCleanup.maxLinks) {
+            const toRemove = mp4State.links.length - autoCleanup.maxLinks;
+            const removed = mp4State.links.splice(0, toRemove);
+            removed.forEach(x => mp4State.seenUrls.delete(x.url));
+            refreshMp4UI();
+            if (appState.showToast) showStatus(`Đã dọn ${toRemove} link cũ`);
+        }
+    }
+    setInterval(runCleanup, 60000);
+
+    /* ============================================================
+     * 19. THEMES
      * ============================================================ */
     const Themes = {
         Default: { '--rf-text':'#f0f0f0','--rf-element-bg':'#232323','--rf-element-hover':'#2b2b2b','--rf-element-stroke':'#343434','--rf-secondary-bg':'#181818','--rf-secondary-stroke':'#2a2a2a','--rf-tab-text':'#cbd5e1','--rf-tab-text-selected':'#111827','--rf-input-bg':'#141414','--rf-input-stroke':'#3f3f46','--rf-placeholder':'#94a3b8', bg:'#191919', topbar:'#222222', rail:'#2d2d2d', accent:'#3b82f6' },
@@ -743,7 +819,7 @@
         Neon: { '--rf-text':'#e0f7ff','--rf-element-bg':'#111827','--rf-element-hover':'#182438','--rf-element-stroke':'#1f2d44','--rf-secondary-bg':'#0d1424','--rf-secondary-stroke':'#1e293b','--rf-tab-text':'#94a3b8','--rf-tab-text-selected':'#06101c','--rf-input-bg':'#080c16','--rf-input-stroke':'#233552','--rf-placeholder':'#64748b', bg:'#0a0e1a', topbar:'#111827', rail:'#152033', accent:'#00d4ff' }
     };
     let currentThemeName = appState.theme || 'Neon';
-    function computeOpacityFromTransparency(pct) { const clamped = Math.max(0, Math.min(96, Number(pct) || 0)); return Math.max(0.04, Number((1 - clamped / 100).toFixed(2))); }
+    function computeOpacity(pct) { const c = Math.max(0, Math.min(96, Number(pct) || 0)); return Math.max(0.04, Number((1 - c / 100).toFixed(2))); }
     function applyVisualCustomization() {
         const root = document.documentElement.style;
         const palette = Themes[currentThemeName] || Themes.Neon;
@@ -752,19 +828,19 @@
         root.setProperty('--rf-topbar', appState.colors.topbar);
         root.setProperty('--rf-rail-bg', appState.colors.rail);
         root.setProperty('--rf-accent', appState.colors.accent);
-        root.setProperty('--rf-opacity', String(computeOpacityFromTransparency(appState.transparencyPct)));
+        root.setProperty('--rf-opacity', String(computeOpacity(appState.transparencyPct)));
         root.setProperty('--rf-bubble-size', `${Math.max(10, Math.min(64, Number(appState.bubbleSize) || 10))}px`);
     }
     function applyTheme(name) {
         const palette = Themes[name] || Themes.Neon;
         currentThemeName = name; appState.theme = name;
         appState.colors = { bg: palette.bg, topbar: palette.topbar, rail: palette.rail, accent: palette.accent };
-        safeSetValue('theme', name); safeSetValue('colors', appState.colors);
+        safeSet('theme', name); safeSet('colors', appState.colors);
         applyVisualCustomization();
     }
 
     /* ============================================================
-     * 14. NOTIFY + STATUS + SOUND
+     * 20. NOTIFY + STATUS + SOUND
      * ============================================================ */
     let notifContainer = null;
     function _notifyRaw(settings) {
@@ -804,7 +880,17 @@
     }
 
     /* ============================================================
-     * 15. RAYFIELD CSS
+     * 21. BROWSER NOTIFICATION
+     * ============================================================ */
+    function browserNotify(title, body) {
+        if (!appState.browserNotif) return;
+        if (!('Notification' in win)) return;
+        if (Notification.permission !== 'granted') return;
+        try { new Notification(title, { body, silent: true }); } catch (e) {}
+    }
+
+    /* ============================================================
+     * 22. RAYFIELD CSS
      * ============================================================ */
     function injectCSS(cssText) {
         if (document.getElementById('rf-vm-style')) return;
@@ -830,12 +916,148 @@
     }
 
     /* ============================================================
-     * 16. UI (Rayfield)
+     * 23. FILTER + SELECT STATE
+     * ============================================================ */
+    const filterState = { query: '', quality: 'all', source: 'all', sortBy: 'time' };
+    const selectedUrls = new Set();
+
+    function filterLinks() {
+        let list = mp4State.links.slice();
+        if (filterState.query) {
+            const q = filterState.query.toLowerCase();
+            list = list.filter(x => x.name.toLowerCase().includes(q) || x.url.toLowerCase().includes(q) || (x.source || '').toLowerCase().includes(q));
+        }
+        if (filterState.quality !== 'all') list = list.filter(x => x.quality === filterState.quality);
+        if (filterState.source !== 'all') list = list.filter(x => (x.source || '').startsWith(filterState.source));
+        return list;
+    }
+
+    function toggleSelect(url) { if (selectedUrls.has(url)) selectedUrls.delete(url); else selectedUrls.add(url); refreshMp4UI(); }
+    function selectAll() { filterLinks().forEach(x => selectedUrls.add(x.url)); refreshMp4UI(); }
+    function clearSelection() { selectedUrls.clear(); refreshMp4UI(); }
+
+    /* ============================================================
+     * 24. EXPORT/IMPORT
+     * ============================================================ */
+    function exportAllData() {
+        const data = {
+            version: '1.5.0', exportedAt: new Date().toISOString(),
+            appState: { autoDownload: appState.autoDownload, requireToken: appState.requireToken, showToast: appState.showToast, silent: appState.silent, soundOnDone: appState.soundOnDone, theme: currentThemeName, bubbleSize: appState.bubbleSize, transparencyPct: appState.transparencyPct, htmlScanEnabled: appState.htmlScanEnabled, responseScanEnabled: appState.responseScanEnabled, autoRetryScan: appState.autoRetryScan, mediaHookEnabled: appState.mediaHookEnabled, blobHookEnabled: appState.blobHookEnabled, hlsEnabled: appState.hlsEnabled, decodeObfuscated: appState.decodeObfuscated, sendReferer: appState.sendReferer, useDownloadQueue: appState.useDownloadQueue, keyboardShortcuts: appState.keyboardShortcuts, compactMode: appState.compactMode, autoCleanup: appState.autoCleanup, maxLinks: appState.maxLinks, browserNotif: appState.browserNotif },
+            history: historyState.items,
+            siteWhitelist: safeGet('siteWhitelist', []) || [],
+            siteBlacklist: safeGet('siteBlacklist', []) || [],
+            useDefaultBlacklist: safeGet('useDefaultBlacklist', true),
+            autoDetectMode: safeGet('autoDetectMode', true)
+        };
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = `vmtool_backup_${Date.now()}.json`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        showStatus('Đã xuất file backup');
+    }
+
+    function importAllData(jsonText) {
+        try {
+            const data = JSON.parse(jsonText);
+            if (!data.version) throw new Error('Invalid file');
+            if (data.appState) {
+                Object.assign(appState, data.appState);
+                Object.entries(data.appState).forEach(([k, v]) => safeSet(k, v));
+            }
+            if (data.history) { historyState.items = data.history; safeSet('history', historyState.items); }
+            if (data.siteWhitelist) safeSet('siteWhitelist', data.siteWhitelist);
+            if (data.siteBlacklist) safeSet('siteBlacklist', data.siteBlacklist);
+            if (typeof data.useDefaultBlacklist === 'boolean') safeSet('useDefaultBlacklist', data.useDefaultBlacklist);
+            if (typeof data.autoDetectMode === 'boolean') safeSet('autoDetectMode', data.autoDetectMode);
+            if (data.appState?.theme) applyTheme(data.appState.theme);
+            refreshMp4UI();
+            showStatus(`Import OK (v${data.version}) — reload trang để áp dụng`);
+            return true;
+        } catch (err) { showStatus('Import lỗi: ' + err.message, true); return false; }
+    }
+
+    /* ============================================================
+     * 25. COMPACT BUBBLE
+     * ============================================================ */
+    function applyCompactBubble() {
+        const logo = document.getElementById('rf-logo');
+        if (!logo) return;
+        if (appState.compactMode) {
+            logo.style.setProperty('width', '6px', 'important');
+            logo.style.setProperty('height', '6px', 'important');
+            logo.style.setProperty('min-width', '6px', 'important');
+            logo.style.setProperty('min-height', '6px', 'important');
+            logo.style.setProperty('font-size', '0px', 'important');
+            logo.style.opacity = '0.5';
+        } else {
+            ['width','height','min-width','min-height','font-size'].forEach(p => logo.style.removeProperty(p));
+            logo.style.opacity = '';
+        }
+    }
+
+    /* ============================================================
+     * 26. KEYBOARD SHORTCUTS
+     * ============================================================ */
+    (function initKeyboardShortcuts() {
+        if (!appState.keyboardShortcuts) return;
+        document.addEventListener('keydown', (e) => {
+            if (!e.ctrlKey || !e.shiftKey) return;
+            const active = document.activeElement;
+            if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
+            const key = e.key.toLowerCase();
+            const api = win._vmAPI;
+            if (key === 'm') {
+                e.preventDefault();
+                const winEl = document.getElementById('vm-tool-window');
+                if (winEl) {
+                    const isOpen = winEl.classList.contains('rf-open') && !winEl.classList.contains('rf-hidden');
+                    if (isOpen) { winEl.classList.remove('rf-open'); winEl.classList.add('rf-hidden'); }
+                    else { winEl.classList.remove('rf-hidden'); winEl.classList.add('rf-open'); }
+                } else document.getElementById('rf-logo')?.click();
+                return;
+            }
+            if (key === 'b') { e.preventDefault(); document.getElementById('rf-logo')?.classList.toggle('rf-hidden-all'); return; }
+            if (!api) return;
+            if (key === 'd') {
+                e.preventDefault();
+                const links = api.getLinks();
+                if (links.length > 0) { api.download(links[0].url, links[0].name); api.showStatus(`Đang tải: ${links[0].name}`); }
+                else api.showStatus('Chưa có link nào', true);
+                return;
+            }
+            if (key === 'c') {
+                e.preventDefault();
+                const links = api.getLinks();
+                if (links.length === 0) { api.showStatus('Chưa có link', true); return; }
+                navigator.clipboard.writeText(links.map(x => x.url).join('\n')).then(() => api.showStatus(`Đã copy ${links.length} URL`)).catch(() => api.showStatus('Copy fail', true));
+                return;
+            }
+            if (key === 'x') { e.preventDefault(); api.clear(); api.showStatus('Đã xóa danh sách'); return; }
+            if (['1','2','3'].includes(key)) {
+                e.preventDefault();
+                const q = { '1': '480p', '2': '720p', '3': '1080p' }[key];
+                const links = api.getLinks().filter(x => x.quality === q);
+                if (links.length === 0) { api.showStatus(`Không có ${q}`, true); return; }
+                links.forEach(x => api.download(x.url, x.name));
+                api.showStatus(`Đang tải ${links.length} link ${q}`);
+                return;
+            }
+            if (key === 'h') {
+                e.preventDefault();
+                api.notify({ Title: '📊 Quick Info', Content: `Links: ${api.getLinks().length}\nGroups: ${api.getGroups().length}\nVersion: ${api.version}`, Duration: 4, _force: true });
+                return;
+            }
+        });
+        console.log('[VM] Shortcuts: Ctrl+Shift+(M/B/D/C/X/1/2/3/H)');
+    })();
+
+    /* ============================================================
+     * 27. UI
      * ============================================================ */
     let refreshMp4UI = () => {};
-    function escapeHtml(s) {
-        return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
-    }
+    function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
 
     function createToolkitUI() {
         if (!document.body) return;
@@ -854,8 +1076,8 @@
 
         if (!logo) {
             logo = document.createElement('div'); logo.id = 'rf-logo'; logo.className = 'rf-icon'; logo.textContent = 'VM';
-            logo.title = 'VM Tool - MP4 Catcher v1.4 (Click mở/ẩn)';
-            const savedPos = safeGetValue('logo_pos', null);
+            logo.title = 'VM Tool v1.5 (Ctrl+Shift+M toggle)';
+            const savedPos = safeGet('logo_pos', null);
             const sz = Number(appState.bubbleSize) || 10;
             const defaultX = Math.max(8, win.innerWidth - sz - 18), defaultY = Math.max(8, win.innerHeight - sz - 18);
             const initX = savedPos && typeof savedPos.x === 'number' ? Math.max(4, Math.min(win.innerWidth - sz - 4, savedPos.x)) : defaultX;
@@ -879,13 +1101,11 @@
             document.addEventListener('mouseup', () => {
                 if (!dragging) return;
                 dragging = false;
-                if (moved) safeSetValue('logo_pos', { x: logo.offsetLeft, y: logo.offsetTop });
-                else {
-                    const isOpen = winEl && winEl.classList.contains('rf-open') && !winEl.classList.contains('rf-hidden');
-                    setWindowOpen(!isOpen);
-                }
+                if (moved) safeSet('logo_pos', { x: logo.offsetLeft, y: logo.offsetTop });
+                else { const isOpen = winEl && winEl.classList.contains('rf-open') && !winEl.classList.contains('rf-hidden'); setWindowOpen(!isOpen); }
             });
             document.body.appendChild(logo);
+            setTimeout(applyCompactBubble, 300);
         }
 
         if (!winEl) {
@@ -894,20 +1114,20 @@
             const initH = Math.max(240, Math.min(win.innerHeight - 20, Number(appState.winSize?.height) || 540));
             winEl.style.width = initW + 'px'; winEl.style.height = initH + 'px';
             if (appState.lockSize) winEl.classList.add('rf-size-locked');
-            const savedPos = safeGetValue('win_pos', null);
+            const savedPos = safeGet('win_pos', null);
             const wl = savedPos && typeof savedPos.left === 'number' ? Math.max(8, Math.min(win.innerWidth - 140, savedPos.left)) : Math.max(10, Math.round(win.innerWidth / 2 - initW / 2));
             const wt = savedPos && typeof savedPos.top === 'number' ? Math.max(8, Math.min(win.innerHeight - 100, savedPos.top)) : Math.max(10, Math.round(win.innerHeight / 2 - initH / 2));
             winEl.style.left = wl + 'px'; winEl.style.top = wt + 'px';
 
             winEl.innerHTML = `
-                <div class="rf-loading" id="rf-splash"><div class="rf-spinner"></div><div style="font-weight:700;font-size:13px;">VM Tool</div><div style="font-size:11px;opacity:0.7;">MP4 Catcher • Rayfield UI • v1.4</div></div>
+                <div class="rf-loading" id="rf-splash"><div class="rf-spinner"></div><div style="font-weight:700;font-size:13px;">VM Tool</div><div style="font-size:11px;opacity:0.7;">MP4 Catcher • Rayfield UI • v1.5</div></div>
                 <div class="rf-topbar" id="aut-header">
-                    <div class="rf-title-wrap"><span class="rf-mini-badge">VM</span><div class="rf-title" id="rf-win-title">VM Tool - MP4 Catcher</div></div>
+                    <div class="rf-title-wrap"><span class="rf-mini-badge">VM</span><div class="rf-title" id="rf-win-title">VM Tool - MP4 Catcher v1.5</div></div>
                     <div class="rf-topbar-buttons">
                         <button class="rf-topbar-btn" data-act="theme" title="Đổi theme">🎨</button>
-                        <button class="rf-topbar-btn" data-act="max" id="aut-maximize" title="Phóng to / Khôi phục">⬜</button>
-                        <button class="rf-topbar-btn" data-act="min" id="aut-minimize" title="Thu gọn">−</button>
-                        <button class="rf-topbar-btn" data-act="close" id="aut-close" title="Ẩn">&times;</button>
+                        <button class="rf-topbar-btn" data-act="max" title="Phóng to / Khôi phục">⬜</button>
+                        <button class="rf-topbar-btn" data-act="min" title="Thu gọn">−</button>
+                        <button class="rf-topbar-btn" data-act="close" title="Ẩn">&times;</button>
                     </div>
                 </div>
                 <div class="rf-tablist" id="rf-tablist"></div>
@@ -916,10 +1136,7 @@
                 <div class="rf-status-bar"><span id="vm-status">Sẵn sàng</span><span id="vm-count" style="font-weight:700;opacity:0.85;">0 link</span></div>
             `;
             document.body.appendChild(winEl);
-            setTimeout(() => {
-                const splash = document.getElementById('rf-splash');
-                if (splash) { splash.classList.add('rf-fade'); setTimeout(() => splash.remove(), 420); }
-            }, 500);
+            setTimeout(() => { const s = document.getElementById('rf-splash'); if (s) { s.classList.add('rf-fade'); setTimeout(() => s.remove(), 420); } }, 500);
         }
 
         const tabListEl = document.getElementById('rf-tablist');
@@ -974,7 +1191,7 @@
                     let stateVal = initVal;
                     function setState(next, invokeCb = true) {
                         stateVal = !!next; row.classList.toggle('rf-on', stateVal);
-                        if (flag) { appState.flags[flag] = stateVal; safeSetValue('flags', appState.flags); }
+                        if (flag) { appState.flags[flag] = stateVal; safeSet('flags', appState.flags); }
                         if (invokeCb && typeof cfg.Callback === 'function') { try { cfg.Callback(stateVal); } catch (e) {} }
                     }
                     row.addEventListener('click', () => setState(!stateVal, true));
@@ -993,7 +1210,7 @@
                     valEl.textContent = `${startVal}${suffix}`;
                     inputEl.addEventListener('input', () => {
                         const v = Number(inputEl.value); valEl.textContent = `${v}${suffix}`;
-                        if (flag) { appState.flags[flag] = v; safeSetValue('flags', appState.flags); }
+                        if (flag) { appState.flags[flag] = v; safeSet('flags', appState.flags); }
                         if (typeof cfg.Callback === 'function') { try { cfg.Callback(v); } catch (e) {} }
                     });
                     return registerAnim(wrap);
@@ -1020,7 +1237,7 @@
                                 ch.classList.toggle('rf-selected', active); ch.lastChild.textContent = active ? '✓' : '';
                             });
                             box.classList.remove('rf-open');
-                            if (flag) { appState.flags[flag] = selectedList; safeSetValue('flags', appState.flags); }
+                            if (flag) { appState.flags[flag] = selectedList; safeSet('flags', appState.flags); }
                             if (typeof cfg.Callback === 'function') { try { cfg.Callback(selectedList); } catch (e) {} }
                         });
                         listEl.appendChild(item);
@@ -1036,7 +1253,7 @@
                     const inp = document.createElement('input'); inp.type = 'text'; inp.className = 'rf-inline-input';
                     inp.placeholder = cfg.PlaceholderText || ''; inp.value = initVal;
                     inp.addEventListener('change', () => {
-                        if (flag) { appState.flags[flag] = inp.value; safeSetValue('flags', appState.flags); }
+                        if (flag) { appState.flags[flag] = inp.value; safeSet('flags', appState.flags); }
                         if (typeof cfg.Callback === 'function') { try { cfg.Callback(inp.value); } catch (e) {} }
                     });
                     wrap.appendChild(lbl); wrap.appendChild(inp);
@@ -1046,19 +1263,12 @@
         }
 
         winEl.querySelector('[data-act="close"]')?.addEventListener('click', () => setWindowOpen(false));
-        winEl.querySelector('[data-act="min"]')?.addEventListener('click', () => {
-            minimisedFlag = !minimisedFlag;
-            winEl.classList.toggle('rf-minimised', minimisedFlag);
-        });
-        winEl.querySelector('[data-act="max"]')?.addEventListener('click', () => {
-            maximizedFlag = !maximizedFlag;
-            winEl.classList.toggle('rf-maximized', maximizedFlag);
-        });
+        winEl.querySelector('[data-act="min"]')?.addEventListener('click', () => { minimisedFlag = !minimisedFlag; winEl.classList.toggle('rf-minimised', minimisedFlag); });
+        winEl.querySelector('[data-act="max"]')?.addEventListener('click', () => { maximizedFlag = !maximizedFlag; winEl.classList.toggle('rf-maximized', maximizedFlag); });
         winEl.querySelector('[data-act="theme"]')?.addEventListener('click', () => {
             const list = Object.keys(Themes);
             const next = list[(list.indexOf(currentThemeName) + 1) % list.length];
-            applyTheme(next);
-            showStatus(`Đổi theme: ${next}`);
+            applyTheme(next); showStatus(`Đổi theme: ${next}`);
         });
 
         (function makeDraggable() {
@@ -1067,19 +1277,10 @@
             handle.addEventListener('mousedown', (e) => {
                 if (e.target.closest('.rf-topbar-btn')) return;
                 drag = true; sx = e.clientX; sy = e.clientY;
-                const r = winEl.getBoundingClientRect();
-                ox = r.left; oy = r.top;
-                e.preventDefault();
+                const r = winEl.getBoundingClientRect(); ox = r.left; oy = r.top; e.preventDefault();
             });
-            document.addEventListener('mousemove', (e) => {
-                if (!drag) return;
-                winEl.style.left = (ox + e.clientX - sx) + 'px';
-                winEl.style.top = (oy + e.clientY - sy) + 'px';
-            });
-            document.addEventListener('mouseup', () => {
-                if (drag) safeSetValue('win_pos', { left: winEl.offsetLeft, top: winEl.offsetTop });
-                drag = false;
-            });
+            document.addEventListener('mousemove', (e) => { if (!drag) return; winEl.style.left = (ox + e.clientX - sx) + 'px'; winEl.style.top = (oy + e.clientY - sy) + 'px'; });
+            document.addEventListener('mouseup', () => { if (drag) safeSet('win_pos', { left: winEl.offsetLeft, top: winEl.offsetTop }); drag = false; });
         })();
 
         (function makeResizable() {
@@ -1088,80 +1289,91 @@
             let sx = 0, sy = 0, ow = 0, oh = 0, resize = false;
             handle.addEventListener('mousedown', (e) => {
                 if (winEl.classList.contains('rf-size-locked') || winEl.classList.contains('rf-maximized')) return;
-                resize = true; sx = e.clientX; sy = e.clientY;
-                ow = winEl.offsetWidth; oh = winEl.offsetHeight;
-                e.preventDefault(); e.stopPropagation();
+                resize = true; sx = e.clientX; sy = e.clientY; ow = winEl.offsetWidth; oh = winEl.offsetHeight; e.preventDefault(); e.stopPropagation();
             });
-            document.addEventListener('mousemove', (e) => {
-                if (!resize) return;
-                winEl.style.width = Math.max(310, ow + e.clientX - sx) + 'px';
-                winEl.style.height = Math.max(240, oh + e.clientY - sy) + 'px';
-            });
-            document.addEventListener('mouseup', () => {
-                if (resize) {
-                    appState.winSize = { width: winEl.offsetWidth, height: winEl.offsetHeight };
-                    safeSetValue('winSize', appState.winSize);
-                }
-                resize = false;
-            });
+            document.addEventListener('mousemove', (e) => { if (!resize) return; winEl.style.width = Math.max(310, ow + e.clientX - sx) + 'px'; winEl.style.height = Math.max(240, oh + e.clientY - sy) + 'px'; });
+            document.addEventListener('mouseup', () => { if (resize) { appState.winSize = { width: winEl.offsetWidth, height: winEl.offsetHeight }; safeSet('winSize', appState.winSize); } resize = false; });
         })();
 
         /* ============ TABS ============ */
         const Main = createTab('Main');
         const LinksTab = createTab('Links');
+        const QueueTab = createTab('Queue');
         const Tools = createTab('Tools');
         const Settings = createTab('Settings');
         const About = createTab('About');
 
+        /* === MAIN === */
         Main.CreateSection('Trạng thái');
-        Main.CreateParagraph({ Title: '🎬 MP4 Catcher v1.4', Content: 'Bắt link .mp4 + .m3u8 từ:\n• fetch/XHR + response body\n• <video>/<source> + JS gán src\n• blob URL\n• HTML innerHTML + script + comment\n• data-* attributes\n• Base64/Hex obfuscated URL\n\n🎁 Mới: Gom nhóm theo chất lượng (480p/720p/1080p)' });
+        Main.CreateParagraph({ Title: '🎬 MP4 Catcher v1.5', Content: 'Đã tích hợp 15 tính năng nâng cao:\n• Site filter (block Google, FB...)\n• Quality groups (480p/720p/1080p)\n• Queue + progress + retry\n• History per domain\n• Filter + Search + Multi-select\n• Keyboard shortcuts\n• Export/Import + Compact bubble' });
 
         Main.CreateButton({
             Name: '🔔 Bật/Tắt thông báo nổi',
             ClassName: 'rf-btn-violet',
-            Callback: () => {
-                appState.showToast = !appState.showToast;
-                safeSetValue('showToast', appState.showToast);
-                const status = document.getElementById('vm-status');
-                if (status) status.innerText = `Thông báo nổi: ${appState.showToast ? 'BẬT' : 'TẮT'}`;
-                notify({ Title: 'Thông báo nổi', Content: appState.showToast ? '✅ Đã BẬT' : '🔕 Đã TẮT', Duration: 2, _force: true });
-            }
+            Callback: () => { appState.showToast = !appState.showToast; safeSet('showToast', appState.showToast); showStatus(`Thông báo nổi: ${appState.showToast ? 'BẬT' : 'TẮT'}`); }
         });
         Main.CreateButton({
             Name: '🔍 Quét HTML trang',
             ClassName: 'rf-btn-orange',
-            Callback: () => {
-                const count = scanPageHTML('manual-scan');
-                showStatus(`Quét HTML xong — thêm ${count} link mới`);
-            }
+            Callback: () => { const count = scanPageHTML('manual-scan'); showStatus(`Quét HTML xong — thêm ${count} link`); }
         });
         Main.CreateButton({
             Name: '🔍 Quét <video>/<source>',
             Callback: () => {
                 let count = 0;
-                document.querySelectorAll('video, source').forEach(el => {
-                    if (el.src && addMp4Link(el.src, 'manual-video')) count++;
-                    if (el.currentSrc && addMp4Link(el.currentSrc, 'manual-video-current')) count++;
-                });
-                showStatus(`Quét video xong — thêm ${count} link mới`);
+                document.querySelectorAll('video, source').forEach(el => { if (el.src && addMp4Link(el.src, 'manual-video')) count++; if (el.currentSrc && addMp4Link(el.currentSrc, 'manual-video-current')) count++; });
+                showStatus(`Quét video xong — thêm ${count} link`);
             }
         });
         Main.CreateButton({
             Name: '⬇️ Tải tất cả',
             ClassName: 'rf-btn-accent',
             Callback: () => {
-                if (mp4State.links.length === 0) { showStatus('Chưa có link nào!', true); return; }
+                if (mp4State.links.length === 0) { showStatus('Chưa có link', true); return; }
                 mp4State.links.forEach(x => downloadMp4(x.url, x.name));
                 playDoneSound();
-                showStatus(`Đã gửi ${mp4State.links.length} link tải xuống`);
+                showStatus(`Đã đẩy ${mp4State.links.length} link vào queue`);
             }
         });
         Main.CreateButton({
             Name: '🧹 Xóa danh sách',
-            Callback: () => { mp4State.links = []; mp4State.seenUrls.clear(); refreshMp4UI(); showStatus('Đã xóa danh sách'); }
+            Callback: () => { mp4State.links = []; mp4State.seenUrls.clear(); selectedUrls.clear(); refreshMp4UI(); showStatus('Đã xóa'); }
         });
 
+        /* === LINKS TAB === */
         LinksTab.CreateSection('Danh sách link (gom theo chất lượng)');
+
+        // Filter bar
+        const filterBar = document.createElement('div');
+        filterBar.className = 'rf-anim-item';
+        filterBar.style.cssText = 'display:flex;flex-direction:column;gap:4px;margin-bottom:4px;';
+        filterBar.innerHTML = `
+            <input type="text" id="vm-filter-query" class="rf-inline-input" placeholder="🔍 Tìm theo tên, URL, source..." style="font-size:11px;">
+            <div style="display:flex;gap:4px;">
+                <select id="vm-filter-quality" class="rf-inline-input" style="flex:1;font-size:11px;">
+                    <option value="all">Tất cả chất lượng</option>
+                    <option value="480p">480p</option>
+                    <option value="720p">720p</option>
+                    <option value="1080p">1080p</option>
+                    <option value="4K">4K</option>
+                    <option value="Unknown">Unknown</option>
+                </select>
+                <select id="vm-filter-source" class="rf-inline-input" style="flex:1;font-size:11px;">
+                    <option value="all">Tất cả nguồn</option>
+                    <option value="fetch">fetch</option>
+                    <option value="xhr">xhr</option>
+                    <option value="dom">dom</option>
+                    <option value="media">media</option>
+                    <option value="conf">conf</option>
+                    <option value="blob">blob</option>
+                </select>
+            </div>
+        `;
+        document.getElementById('rf-page-links')?.appendChild(filterBar);
+        filterBar.querySelector('#vm-filter-query')?.addEventListener('input', (e) => { filterState.query = e.target.value; refreshMp4UI(); });
+        filterBar.querySelector('#vm-filter-quality')?.addEventListener('change', (e) => { filterState.quality = e.target.value; refreshMp4UI(); });
+        filterBar.querySelector('#vm-filter-source')?.addEventListener('change', (e) => { filterState.source = e.target.value; refreshMp4UI(); });
+
         const listWrap = document.createElement('div');
         listWrap.id = 'mp4-list-wrap';
         listWrap.className = 'rf-anim-item';
@@ -1171,28 +1383,29 @@
         refreshMp4UI = () => {
             const wrap = document.getElementById('mp4-list-wrap');
             if (!wrap) return;
-
-            if (mp4State.links.length === 0) {
-                wrap.innerHTML = '<div class="rf-paragraph-box" style="text-align:center;color:#666;">Chưa bắt được link nào</div>';
+            const filtered = filterLinks();
+            const useFilter = filterState.query || filterState.quality !== 'all' || filterState.source !== 'all';
+            if (filtered.length === 0) {
+                wrap.innerHTML = `<div class="rf-paragraph-box" style="text-align:center;color:#666;">${useFilter ? 'Không có link khớp bộ lọc' : 'Chưa bắt được link nào'}</div>`;
             } else {
-                const groups = getQualityGroups();
+                const groups = getQualityGroups(filtered);
                 wrap.innerHTML = groups.map((g, gi) => {
                     const variantHtml = g.variants.map((v, vi) => {
                         const idx = mp4State.links.findIndex(x => x.url === v.url);
                         const isHls = v.type === 'hls';
                         const icon = isHls ? '🎞️' : (v.quality === 'Unknown' ? '🎬' : '🎥');
-                        const qLabel = v.quality || 'Unknown';
                         const isBest = vi === 0 && g.variants.length > 1;
+                        const isSelected = selectedUrls.has(v.url);
                         return `
-                            <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 8px;background:var(--rf-secondary-bg);border-radius:5px;border:1px solid var(--rf-secondary-stroke);margin-top:3px;">
-                                <span style="font-size:11px;color:${isBest ? '#fbbf24' : '#94a3b8'};font-weight:${isBest ? '700' : '400'};">
-                                    ${icon} ${qLabel}${isBest ? ' ★' : ''}
-                                </span>
+                            <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 8px;background:var(--rf-secondary-bg);border-radius:5px;border:1px solid ${isSelected ? 'var(--rf-accent)' : 'var(--rf-secondary-stroke)'};margin-top:3px;">
+                                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;flex:1;">
+                                    <input type="checkbox" class="vm-select-cb" data-mp4-url="${escapeHtml(v.url)}" ${isSelected ? 'checked' : ''} style="cursor:pointer;">
+                                    <span style="font-size:11px;color:${isBest ? '#fbbf24' : '#94a3b8'};font-weight:${isBest ? '700' : '400'};">${icon} ${v.quality}${isBest ? ' ★' : ''}</span>
+                                </label>
                                 <button class="rf-dropdown-badge" data-mp4-idx="${idx}" style="cursor:pointer;">⬇ Tải</button>
                             </div>
                         `;
                     }).join('');
-
                     return `
                         <div class="rf-element" style="display:flex;flex-direction:column;gap:4px;padding:8px;">
                             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:4px;">
@@ -1201,212 +1414,230 @@
                             </div>
                             <div style="color:#888;font-size:10px;word-break:break-all;max-height:32px;overflow:hidden;">${escapeHtml(g.best.url)}</div>
                             <div style="color:#666;font-size:10px;">⏱ ${g.best.time} • ${escapeHtml(g.best.source || '')}</div>
-                            ${g.variants.length > 1 ? `
-                                <div style="margin-top:4px;padding-top:4px;border-top:1px dashed var(--rf-element-stroke);">
-                                    <div style="font-size:10px;color:#94a3b8;font-weight:600;margin-bottom:2px;">📊 Chọn chất lượng:</div>
-                                    ${variantHtml}
-                                </div>
-                            ` : `<div style="margin-top:4px;">${variantHtml}</div>`}
-                            ${g.variants.length > 1 ? `
-                                <button class="rf-dropdown-badge" data-dl-all-group="${gi}" style="cursor:pointer;margin-top:4px;background:var(--rf-accent);color:#06101c;border:none;padding:5px 10px;font-weight:700;">⬇ Tải tất cả ${g.variants.length} bản</button>
-                            ` : ''}
+                            ${g.variants.length > 1 ? `<div style="margin-top:4px;padding-top:4px;border-top:1px dashed var(--rf-element-stroke);"><div style="font-size:10px;color:#94a3b8;font-weight:600;margin-bottom:2px;">📊 Chọn chất lượng:</div>${variantHtml}</div>` : `<div style="margin-top:4px;">${variantHtml}</div>`}
+                            ${g.variants.length > 1 ? `<button class="rf-dropdown-badge" data-dl-all-group="${gi}" style="cursor:pointer;margin-top:4px;background:var(--rf-accent);color:#06101c;border:none;padding:5px 10px;font-weight:700;">⬇ Tải tất cả ${g.variants.length} bản</button>` : ''}
                         </div>
                     `;
                 }).join('');
-
                 wrap.querySelectorAll('button[data-mp4-idx]').forEach(btn => {
-                    btn.addEventListener('click', () => {
-                        const it = mp4State.links[+btn.dataset.mp4Idx];
-                        if (it) downloadMp4(it.url, it.name);
-                    });
+                    btn.addEventListener('click', () => { const it = mp4State.links[+btn.dataset.mp4Idx]; if (it) downloadMp4(it.url, it.name); });
                 });
-
                 wrap.querySelectorAll('button[data-dl-all-group]').forEach(btn => {
                     btn.addEventListener('click', () => {
-                        const gi = +btn.dataset.dlAllGroup;
-                        const g = getQualityGroups()[gi];
-                        if (g) {
-                            g.variants.forEach(v => downloadMp4(v.url, v.name));
-                            playDoneSound();
-                            showStatus(`Đã gửi ${g.variants.length} bản của "${g.title}"`);
-                        }
+                        const g = getQualityGroups(filtered)[+btn.dataset.dlAllGroup];
+                        if (g) { g.variants.forEach(v => downloadMp4(v.url, v.name)); playDoneSound(); showStatus(`Đã gửi ${g.variants.length} bản`); }
                     });
                 });
+                wrap.querySelectorAll('.vm-select-cb').forEach(cb => { cb.addEventListener('change', () => toggleSelect(cb.dataset.mp4Url)); });
             }
-
             const cnt = document.getElementById('vm-count');
-            if (cnt) {
-                const groups = getQualityGroups();
-                cnt.textContent = `${mp4State.links.length} link • ${groups.length} nhóm`;
-            }
+            if (cnt) cnt.textContent = `${mp4State.links.length} link • ${getQualityGroups().length} nhóm • ${selectedUrls.size} chọn`;
         };
 
-        Tools.CreateSection('Công cụ');
+        /* === QUEUE TAB === */
+        QueueTab.CreateSection('Download Queue');
+        QueueTab.CreateButton({ Name: '🧹 Dọn queue đã xong', Callback: () => { clearQueue(); showStatus('Đã dọn queue'); } });
+        const queueWrap = document.createElement('div');
+        queueWrap.id = 'vm-queue-wrap';
+        queueWrap.className = 'rf-anim-item';
+        queueWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;';
+        document.getElementById('rf-page-queue')?.appendChild(queueWrap);
+
+        _refreshQueueUI = () => {
+            const wrap = document.getElementById('vm-queue-wrap');
+            if (!wrap) return;
+            const stats = getQueueStats();
+            const statBox = `<div class="rf-paragraph-box" style="text-align:center;font-size:11px;">✅ ${stats.done} • ⬇️ ${stats.downloading} • ⏳ ${stats.pending} • ❌ ${stats.error}</div>`;
+            if (dlQueue.items.length === 0) { wrap.innerHTML = statBox + '<div class="rf-paragraph-box" style="text-align:center;color:#666;">Queue trống</div>'; return; }
+            wrap.innerHTML = statBox + dlQueue.items.map(it => {
+                const color = it.status === 'done' ? '#34d399' : it.status === 'error' ? '#fb7185' : it.status === 'downloading' ? '#00d4ff' : '#94a3b8';
+                const icon = it.status === 'done' ? '✅' : it.status === 'error' ? '❌' : it.status === 'downloading' ? '⬇️' : '⏳';
+                const progressBar = it.status === 'downloading' ? `<div style="height:3px;background:rgba(0,212,255,0.2);border-radius:2px;overflow:hidden;margin-top:4px;"><div style="height:100%;width:${it.progress}%;background:#00d4ff;transition:width 0.2s;"></div></div>` : '';
+                const retryBtn = it.status === 'error' ? `<button class="rf-dropdown-badge" data-queue-retry="${it.id}" style="cursor:pointer;">🔄 Retry</button>` : '';
+                return `<div class="rf-element" style="padding:6px 8px;font-size:11px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;"><span style="color:${color};font-weight:600;">${icon} ${escapeHtml(it.name)}</span>${retryBtn}</div>
+                    <div style="color:#666;font-size:10px;margin-top:2px;">${it.status}${it.error ? ' — ' + it.error : ''}${it.status === 'downloading' ? ' — ' + it.progress + '%' : ''}</div>
+                    ${progressBar}
+                </div>`;
+            }).join('');
+            wrap.querySelectorAll('button[data-queue-retry]').forEach(btn => { btn.addEventListener('click', () => retryQueueItem(+btn.dataset.queueRetry)); });
+        };
+
+        /* === TOOLS TAB === */
+        Tools.CreateSection('Clipboard');
         Tools.CreateButton({
             Name: '📋 Copy tất cả URL',
             Callback: async () => {
-                if (mp4State.links.length === 0) { showStatus('Chưa có link nào', true); return; }
-                const text = mp4State.links.map(x => x.url).join('\n');
-                try { await navigator.clipboard.writeText(text); showStatus(`Đã copy ${mp4State.links.length} URL`); }
-                catch (e) { showStatus('Copy thất bại', true); }
+                if (mp4State.links.length === 0) { showStatus('Chưa có link', true); return; }
+                try { await navigator.clipboard.writeText(mp4State.links.map(x => x.url).join('\n')); showStatus(`Đã copy ${mp4State.links.length} URL`); }
+                catch (e) { showStatus('Copy fail', true); }
             }
         });
         Tools.CreateButton({
             Name: '📥 Tải link từ clipboard',
             Callback: async () => {
-                try {
-                    const text = await navigator.clipboard.readText();
-                    const count = scanTextForMp4(text, 'clipboard');
-                    showStatus(`Đã thêm ${count} link từ clipboard`);
-                } catch (e) { showStatus('Không đọc được clipboard', true); }
+                try { const text = await navigator.clipboard.readText(); const count = scanTextForMp4(text, 'clipboard'); showStatus(`Đã thêm ${count} link`); }
+                catch (e) { showStatus('Không đọc được clipboard', true); }
+            }
+        });
+        Tools.CreateButton({ Name: '🔊 Test âm thanh', Callback: () => { playDoneSound(); showStatus('Đã phát âm thanh'); } });
+
+        Tools.CreateSection('Batch (multi-select)');
+        Tools.CreateButton({ Name: '☑️ Chọn tất cả (đang hiển thị)', Callback: () => { selectAll(); showStatus(`Đã chọn ${selectedUrls.size} link`); } });
+        Tools.CreateButton({
+            Name: '⬇️ Tải mục đã chọn', ClassName: 'rf-btn-accent',
+            Callback: () => {
+                if (selectedUrls.size === 0) { showStatus('Chưa chọn link nào', true); return; }
+                const links = mp4State.links.filter(x => selectedUrls.has(x.url));
+                links.forEach(x => downloadMp4(x.url, x.name));
+                showStatus(`Đang tải ${links.length} link đã chọn`);
             }
         });
         Tools.CreateButton({
-            Name: '🔊 Test âm thanh',
-            Callback: () => { playDoneSound(); showStatus('Đã phát âm thanh'); }
+            Name: '📋 Copy URL đã chọn',
+            Callback: async () => {
+                if (selectedUrls.size === 0) { showStatus('Chưa chọn link nào', true); return; }
+                try { await navigator.clipboard.writeText(Array.from(selectedUrls).join('\n')); showStatus(`Đã copy ${selectedUrls.size} URL`); }
+                catch (e) { showStatus('Copy fail', true); }
+            }
         });
+        Tools.CreateButton({ Name: '✖️ Bỏ chọn tất cả', Callback: () => { clearSelection(); showStatus('Đã bỏ chọn'); } });
 
+        /* === SETTINGS TAB === */
         Settings.CreateSection('Cấu hình bắt MP4');
-        Settings.CreateToggle({
-            Name: '🚀 Tự động tải khi bắt được',
-            CurrentValue: appState.autoDownload, Flag: 'autoDownload',
-            Callback: (v) => { appState.autoDownload = v; safeSetValue('autoDownload', v); }
+        Settings.CreateToggle({ Name: '🚀 Tự động tải khi bắt được', CurrentValue: appState.autoDownload, Flag: 'autoDownload', Callback: (v) => { appState.autoDownload = v; safeSet('autoDownload', v); } });
+        Settings.CreateToggle({ Name: '🔐 Chỉ bắt link có token', CurrentValue: appState.requireToken, Flag: 'requireToken', Callback: (v) => { appState.requireToken = v; safeSet('requireToken', v); } });
+        Settings.CreateToggle({ Name: '🔔 Hiện thông báo nổi khi quét', CurrentValue: appState.showToast, Flag: 'showToast', Callback: (v) => { appState.showToast = v; safeSet('showToast', v); } });
+        Settings.CreateToggle({ Name: '📊 Gom link theo chất lượng', CurrentValue: appState.groupByQuality, Flag: 'groupByQuality', Callback: (v) => { appState.groupByQuality = v; safeSet('groupByQuality', v); refreshMp4UI(); } });
+        Settings.CreateToggle({ Name: '📦 Dùng download queue', CurrentValue: appState.useDownloadQueue, Flag: 'useDownloadQueue', Callback: (v) => { appState.useDownloadQueue = v; safeSet('useDownloadQueue', v); } });
+        Settings.CreateToggle({ Name: '🔇 Silent mode', CurrentValue: appState.silent, Flag: 'silent', Callback: (v) => { appState.silent = v; safeSet('silent', v); } });
+        Settings.CreateToggle({ Name: '🔔 Âm thanh khi tải xong', CurrentValue: appState.soundOnDone, Flag: 'soundOnDone', Callback: (v) => { appState.soundOnDone = v; safeSet('soundOnDone', v); } });
+
+        Settings.CreateSection('🌐 Site Filter');
+        Settings.CreateToggle({ Name: '🚫 Bật blacklist mặc định', CurrentValue: safeGet('useDefaultBlacklist', true), Flag: 'useDefaultBlacklist', Callback: (v) => { safeSet('useDefaultBlacklist', v); showStatus(`Blacklist: ${v ? 'BẬT' : 'TẮT'} — reload trang`); } });
+        Settings.CreateToggle({ Name: '🕵️ Auto-detect: chỉ bật khi có video', CurrentValue: safeGet('autoDetectMode', true), Flag: 'autoDetectMode', Callback: (v) => { safeSet('autoDetectMode', v); showStatus(`Auto-detect: ${v ? 'BẬT' : 'TẮT'} — reload trang`); } });
+        Settings.CreateInput({
+            Name: '✅ Whitelist (domain, cách bởi dấu phẩy)', PlaceholderText: 'xnhau.nz, video.example.com', Flag: 'siteWhitelistText',
+            Callback: (v) => { const list = v.split(',').map(s => s.trim().toLowerCase()).filter(Boolean); safeSet('siteWhitelist', list); showStatus(`Đã lưu ${list.length} whitelist`); }
         });
-        Settings.CreateToggle({
-            Name: '🔐 Chỉ bắt link có token',
-            CurrentValue: appState.requireToken, Flag: 'requireToken',
-            Callback: (v) => { appState.requireToken = v; safeSetValue('requireToken', v); }
-        });
-        Settings.CreateToggle({
-            Name: '🔔 Hiện thông báo nổi khi quét (mặc định TẮT)',
-            CurrentValue: appState.showToast, Flag: 'showToast',
-            Callback: (v) => { appState.showToast = v; safeSetValue('showToast', v); }
-        });
-        Settings.CreateToggle({
-            Name: '📊 Gom link theo chất lượng',
-            CurrentValue: appState.groupByQuality, Flag: 'groupByQuality',
-            Callback: (v) => { appState.groupByQuality = v; safeSetValue('groupByQuality', v); refreshMp4UI(); }
-        });
-        Settings.CreateToggle({
-            Name: '🔇 Silent mode (tắt cả thông báo lỗi)',
-            CurrentValue: appState.silent, Flag: 'silent',
-            Callback: (v) => { appState.silent = v; safeSetValue('silent', v); }
-        });
-        Settings.CreateToggle({
-            Name: '🔔 Âm thanh khi tải xong',
-            CurrentValue: appState.soundOnDone, Flag: 'soundOnDone',
-            Callback: (v) => { appState.soundOnDone = v; safeSetValue('soundOnDone', v); }
+        Settings.CreateInput({
+            Name: '❌ Blacklist thêm (domain, cách bởi dấu phẩy)', PlaceholderText: 'site-can-ban.com', Flag: 'siteBlacklistText',
+            Callback: (v) => { const list = v.split(',').map(s => s.trim().toLowerCase()).filter(Boolean); safeSet('siteBlacklist', list); showStatus(`Đã lưu ${list.length} blacklist`); }
         });
 
         Settings.CreateSection('🆕 Web đen Mode');
-        Settings.CreateToggle({
-            Name: '🎥 Hook video.src setter',
-            CurrentValue: appState.mediaHookEnabled, Flag: 'mediaHookEnabled',
-            Callback: (v) => { appState.mediaHookEnabled = v; safeSetValue('mediaHookEnabled', v); }
-        });
-        Settings.CreateToggle({
-            Name: '🫧 Hook URL.createObjectURL (blob)',
-            CurrentValue: appState.blobHookEnabled, Flag: 'blobHookEnabled',
-            Callback: (v) => { appState.blobHookEnabled = v; safeSetValue('blobHookEnabled', v); }
-        });
-        Settings.CreateToggle({
-            Name: '🎞️ HLS Downloader (.m3u8 → .ts)',
-            CurrentValue: appState.hlsEnabled, Flag: 'hlsEnabled',
-            Callback: (v) => { appState.hlsEnabled = v; safeSetValue('hlsEnabled', v); }
-        });
-        Settings.CreateToggle({
-            Name: '🔓 Decode Base64/Hex URL',
-            CurrentValue: appState.decodeObfuscated, Flag: 'decodeObfuscated',
-            Callback: (v) => { appState.decodeObfuscated = v; safeSetValue('decodeObfuscated', v); }
-        });
-        Settings.CreateToggle({
-            Name: '📨 Gửi Referer + Origin',
-            CurrentValue: appState.sendReferer, Flag: 'sendReferer',
-            Callback: (v) => { appState.sendReferer = v; safeSetValue('sendReferer', v); }
-        });
+        Settings.CreateToggle({ Name: '🎥 Hook video.src setter', CurrentValue: appState.mediaHookEnabled, Flag: 'mediaHookEnabled', Callback: (v) => { appState.mediaHookEnabled = v; safeSet('mediaHookEnabled', v); } });
+        Settings.CreateToggle({ Name: '🫧 Hook URL.createObjectURL (blob)', CurrentValue: appState.blobHookEnabled, Flag: 'blobHookEnabled', Callback: (v) => { appState.blobHookEnabled = v; safeSet('blobHookEnabled', v); } });
+        Settings.CreateToggle({ Name: '🎞️ HLS Downloader', CurrentValue: appState.hlsEnabled, Flag: 'hlsEnabled', Callback: (v) => { appState.hlsEnabled = v; safeSet('hlsEnabled', v); } });
+        Settings.CreateToggle({ Name: '🔓 Decode Base64/Hex URL', CurrentValue: appState.decodeObfuscated, Flag: 'decodeObfuscated', Callback: (v) => { appState.decodeObfuscated = v; safeSet('decodeObfuscated', v); } });
+        Settings.CreateToggle({ Name: '📨 Gửi Referer + Origin', CurrentValue: appState.sendReferer, Flag: 'sendReferer', Callback: (v) => { appState.sendReferer = v; safeSet('sendReferer', v); } });
 
         Settings.CreateSection('HTML Scanner');
+        Settings.CreateToggle({ Name: '🌐 Bật quét HTML định kỳ', CurrentValue: appState.htmlScanEnabled, Flag: 'htmlScanEnabled', Callback: (v) => { appState.htmlScanEnabled = v; safeSet('htmlScanEnabled', v); } });
+        Settings.CreateToggle({ Name: '📡 Quét response body', CurrentValue: appState.responseScanEnabled, Flag: 'responseScanEnabled', Callback: (v) => { appState.responseScanEnabled = v; safeSet('responseScanEnabled', v); } });
+        Settings.CreateToggle({ Name: '🔄 Auto-retry scan (8 lần)', CurrentValue: appState.autoRetryScan, Flag: 'autoRetryScan', Callback: (v) => { appState.autoRetryScan = v; safeSet('autoRetryScan', v); } });
+        Settings.CreateSlider({ Name: '⏱ Chu kỳ quét HTML', Range: [1000, 15000], Increment: 500, Suffix: 'ms', CurrentValue: appState.htmlScanInterval, Flag: 'htmlScanInterval', Callback: (v) => { appState.htmlScanInterval = v; safeSet('htmlScanInterval', v); } });
+
+        Settings.CreateSection('Queue & Cleanup');
+        Settings.CreateSlider({ Name: '🐢 Throttle giữa các download', Range: [0, 3000], Increment: 100, Suffix: 'ms', CurrentValue: appState.throttleMs, Flag: 'throttleMs', Callback: (v) => { appState.throttleMs = v; dlQueue.throttleMs = v; safeSet('throttleMs', v); } });
+        Settings.CreateSlider({ Name: '🔁 Số lần retry', Range: [0, 5], Increment: 1, Suffix: ' lần', CurrentValue: appState.maxRetries, Flag: 'maxRetries', Callback: (v) => { appState.maxRetries = v; dlQueue.maxRetries = v; safeSet('maxRetries', v); } });
+        Settings.CreateSlider({ Name: '🧹 Max link giữ lại', Range: [20, 500], Increment: 10, Suffix: ' link', CurrentValue: appState.maxLinks, Flag: 'maxLinks', Callback: (v) => { appState.maxLinks = v; autoCleanup.maxLinks = v; safeSet('maxLinks', v); } });
+        Settings.CreateToggle({ Name: '🗑️ Tự động dọn link cũ', CurrentValue: appState.autoCleanup, Flag: 'autoCleanup', Callback: (v) => { appState.autoCleanup = v; autoCleanup.enabled = v; safeSet('autoCleanup', v); } });
+
+        Settings.CreateSection('Notifications & UX');
         Settings.CreateToggle({
-            Name: '🌐 Bật quét HTML định kỳ',
-            CurrentValue: appState.htmlScanEnabled, Flag: 'htmlScanEnabled',
-            Callback: (v) => { appState.htmlScanEnabled = v; safeSetValue('htmlScanEnabled', v); }
+            Name: '🔔 Browser notification khi tải xong', CurrentValue: appState.browserNotif, Flag: 'browserNotif',
+            Callback: (v) => {
+                appState.browserNotif = v; safeSet('browserNotif', v);
+                if (v && 'Notification' in win && Notification.permission !== 'granted') {
+                    Notification.requestPermission().then(p => showStatus(p === 'granted' ? 'Đã bật browser notification' : 'Chưa được cấp quyền', p !== 'granted'));
+                }
+            }
         });
-        Settings.CreateToggle({
-            Name: '📡 Quét response body',
-            CurrentValue: appState.responseScanEnabled, Flag: 'responseScanEnabled',
-            Callback: (v) => { appState.responseScanEnabled = v; safeSetValue('responseScanEnabled', v); }
-        });
-        Settings.CreateToggle({
-            Name: '🔄 Auto-retry scan (8 lần)',
-            CurrentValue: appState.autoRetryScan, Flag: 'autoRetryScan',
-            Callback: (v) => { appState.autoRetryScan = v; safeSetValue('autoRetryScan', v); }
-        });
-        Settings.CreateSlider({
-            Name: '⏱ Chu kỳ quét HTML', Range: [1000, 15000], Increment: 500, Suffix: 'ms',
-            CurrentValue: appState.htmlScanInterval, Flag: 'htmlScanInterval',
-            Callback: (v) => { appState.htmlScanInterval = v; safeSetValue('htmlScanInterval', v); }
-        });
+        Settings.CreateToggle({ Name: '⌨️ Keyboard shortcuts', CurrentValue: appState.keyboardShortcuts, Flag: 'keyboardShortcuts', Callback: (v) => { appState.keyboardShortcuts = v; safeSet('keyboardShortcuts', v); showStatus('Reload trang để áp dụng'); } });
+        Settings.CreateToggle({ Name: '🔘 Compact bubble (thu nhỏ bong bóng)', CurrentValue: appState.compactMode, Flag: 'compactMode', Callback: (v) => { appState.compactMode = v; safeSet('compactMode', v); applyCompactBubble(); } });
 
         Settings.CreateSection('Giao diện');
-        Settings.CreateSlider({
-            Name: '📐 Kích thước bong bóng', Range: [10, 64], Increment: 1, Suffix: 'px',
-            CurrentValue: appState.bubbleSize, Flag: 'bubbleSize',
-            Callback: (v) => { appState.bubbleSize = v; safeSetValue('bubbleSize', v); document.documentElement.style.setProperty('--rf-bubble-size', v + 'px'); }
-        });
-        Settings.CreateSlider({
-            Name: '🎨 Độ trong suốt', Range: [0, 80], Increment: 1, Suffix: '%',
-            CurrentValue: appState.transparencyPct, Flag: 'transparencyPct',
-            Callback: (v) => { appState.transparencyPct = v; safeSetValue('transparencyPct', v); document.documentElement.style.setProperty('--rf-opacity', String(computeOpacityFromTransparency(v))); }
-        });
-        Settings.CreateDropdown({
-            Name: '🎭 Theme', Options: Object.keys(Themes),
-            CurrentOption: [appState.theme], Flag: 'theme',
-            Callback: (sel) => applyTheme(sel[0])
+        Settings.CreateSlider({ Name: '📐 Kích thước bong bóng', Range: [10, 64], Increment: 1, Suffix: 'px', CurrentValue: appState.bubbleSize, Flag: 'bubbleSize', Callback: (v) => { appState.bubbleSize = v; safeSet('bubbleSize', v); document.documentElement.style.setProperty('--rf-bubble-size', v + 'px'); } });
+        Settings.CreateSlider({ Name: '🎨 Độ trong suốt', Range: [0, 80], Increment: 1, Suffix: '%', CurrentValue: appState.transparencyPct, Flag: 'transparencyPct', Callback: (v) => { appState.transparencyPct = v; safeSet('transparencyPct', v); document.documentElement.style.setProperty('--rf-opacity', String(computeOpacity(v))); } });
+        Settings.CreateDropdown({ Name: '🎭 Theme', Options: Object.keys(Themes), CurrentOption: [appState.theme], Flag: 'theme', Callback: (sel) => applyTheme(sel[0]) });
+
+        /* === ABOUT TAB === */
+        About.CreateSection('Thông tin');
+        About.CreateParagraph({ Title: 'VM Tool v1.5.0', Content: 'FULL EDITION — 15 features\nUI: Rayfield\n\n🆕 v1.5:\n• Site blacklist (Google/FB/YouTube...)\n• Auto-detect video page\n• Whitelist/Blacklist custom\n• 8 keyboard shortcuts\n• Download queue + progress + retry\n• History per domain\n• Search + Filter quality/source\n• Multi-select + Batch\n• Export/Import JSON\n• Compact bubble\n• Auto-cleanup link cũ\n• Browser notification\n• Throttle + Retry config\n\n⌨️ Shortcuts: Ctrl+Shift+M/B/D/C/X/1/2/3/H' });
+
+        About.CreateSection('Backup & Restore');
+        About.CreateButton({ Name: '📤 Xuất file backup', ClassName: 'rf-btn-teal', Callback: () => exportAllData() });
+        const importWrap = document.createElement('div');
+        importWrap.className = 'rf-anim-item';
+        importWrap.style.cssText = 'display:flex;flex-direction:column;gap:5px;';
+        importWrap.innerHTML = `<input type="file" id="vm-import-file" accept=".json" style="font-size:11px;width:100%;"><button type="button" id="vm-import-btn" class="rf-element rf-button rf-btn-sky">📥 Import từ file JSON</button>`;
+        document.getElementById('rf-page-about')?.appendChild(importWrap);
+        importWrap.querySelector('#vm-import-btn')?.addEventListener('click', () => {
+            const f = importWrap.querySelector('#vm-import-file')?.files?.[0];
+            if (!f) { showStatus('Chưa chọn file', true); return; }
+            const reader = new FileReader();
+            reader.onload = (e) => importAllData(e.target.result);
+            reader.onerror = () => showStatus('Đọc file lỗi', true);
+            reader.readAsText(f);
         });
 
-        About.CreateSection('Thông tin');
-        About.CreateParagraph({
-            Title: 'VM Tool - MP4 Catcher v1.4.0',
-            Content: 'Phiên bản: 1.4.0\nUI: Rayfield\n\n🆕 v1.4:\n• Nút tải theo chất lượng (gom nhóm 480p/720p/1080p)\n• Nút tắt/bật thông báo nổi (mặc định TẮT)\n• Nút "Tải tất cả bản" cho mỗi nhóm\n• Parse chất lượng từ URL (720p, 1080p, alt=1, alt=2...)\n• Health Check có thêm Quality groups\n\nCũ (v1.3):\n• Media/Blob/HLS hooks\n• Decode Base64/Hex\n• Referer + Origin\n• Auto-retry 8 lần\n• Conf key regex'
-        });
         About.CreateButton({
             Name: '🩺 Health Check',
             Callback: () => {
                 const report = {
+                    'Version': '1.5.0',
                     'Links caught': mp4State.links.length,
                     'Quality groups': getQualityGroups().length,
+                    'Queue size': dlQueue.items.length,
+                    'History entries': historyState.items.length,
                     'Show toast': appState.showToast,
-                    'Group by quality': appState.groupByQuality,
                     'Auto-download': appState.autoDownload,
                     'Require token': appState.requireToken,
+                    'Use queue': appState.useDownloadQueue,
                     'Media Hook': appState.mediaHookEnabled,
                     'Blob Hook': appState.blobHookEnabled,
                     'HLS': appState.hlsEnabled,
-                    'Decode Obfuscated': appState.decodeObfuscated,
+                    'Decode': appState.decodeObfuscated,
                     'Referer': appState.sendReferer,
                     'HTML Scan': appState.htmlScanEnabled,
                     'Response Scan': appState.responseScanEnabled,
                     'Auto-retry': appState.autoRetryScan,
+                    'Keyboard shortcuts': appState.keyboardShortcuts,
+                    'Compact bubble': appState.compactMode,
+                    'Auto-cleanup': appState.autoCleanup,
+                    'Browser notif': appState.browserNotif,
                     'GM_download': typeof _gmDownload === 'function',
                     'GM_xmlhttpRequest': typeof _gmRequest === 'function'
                 };
-                const lines = Object.entries(report).map(([k, v]) => `• ${k}: ${v}`).join('\n');
-                notify({ Title: '🩺 Health Check', Content: lines, Duration: 10, _force: true });
+                notify({ Title: '🩺 Health Check', Content: Object.entries(report).map(([k, v]) => `• ${k}: ${v}`).join('\n'), Duration: 10, _force: true });
             }
         });
 
-        setTimeout(() => {
-            if (!allHidden) winEl.classList.add('rf-open');
-            refreshMp4UI();
-        }, 300);
+        setTimeout(() => { if (!allHidden) winEl.classList.add('rf-open'); refreshMp4UI(); refreshQueueUI(); }, 300);
     }
 
     /* ============================================================
-     * 17. BOOT
+     * 28. EXPOSE API
      * ============================================================ */
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', createToolkitUI);
-    } else {
-        createToolkitUI();
-    }
+    win._vmAPI = {
+        addLink: addMp4Link, download: downloadMp4,
+        downloadAll: () => mp4State.links.forEach(x => downloadMp4(x.url, x.name)),
+        clear: () => { mp4State.links = []; mp4State.seenUrls.clear(); selectedUrls.clear(); refreshMp4UI(); },
+        getLinks: () => mp4State.links.slice(), getGroups: getQualityGroups,
+        getState: () => appState, setState: (k, v) => { appState[k] = v; safeSet(k, v); },
+        scan: scanPageHTML, refreshUI: refreshMp4UI, notify: notify, showStatus: showStatus,
+        exportData: exportAllData, importData: importAllData,
+        version: '1.5.0'
+    };
+
+    /* ============================================================
+     * 29. BOOT
+     * ============================================================ */
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', createToolkitUI);
+    else createToolkitUI();
 })();
+
+
+
+
