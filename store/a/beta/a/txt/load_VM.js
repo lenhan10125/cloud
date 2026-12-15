@@ -1,39 +1,23 @@
-// ==UserScript==
-// @name         VM Loader — Short URL
-// @namespace    http://tampermonkey.net/
-// @version      1.0.0
-// @description  Loader siêu ngắn — fetch tool_VM.js từ server rồi chạy
-// @author       Orichiin (adapted)
-// @match        *://*/*
-// @run-at       document-start
-// @grant        GM_xmlhttpRequest
-// @grant        GM_addStyle
-// @grant        GM_getValue
-// @grant        GM_setValue
-// @grant        GM_download
-// @grant        unsafeWindow
-// @connect      oriciin.cloud
-// ==/UserScript==
-
+/* ============================================================
+ * VM LOADER v1.3 — Corner loader + fetch tool_VM.js
+ * Compatible: chạy qua Boostloader new Function(...) HOẶC trực tiếp
+ * ============================================================ */
 (function () {
     'use strict';
 
-    /* ============================================================
-     * CẤU HÌNH — CHỈ CẦN SỬA 1 DÒNG NÀY
-     * ============================================================ */
-    const TOOL_URL = 'https://oriciin.cloud/store/a/beta/a/txt/tool_VM.js';
+    // === Lấy GM API từ scope (hoặc từ tham số của new Function) ===
+    const _gmRequest  = (typeof GM_xmlhttpRequest !== 'undefined') ? GM_xmlhttpRequest : undefined;
+    const _gmAddStyle = (typeof GM_addStyle !== 'undefined') ? GM_addStyle : undefined;
+    const _gmGet      = (typeof GM_getValue !== 'undefined') ? GM_getValue : undefined;
+    const _gmSet      = (typeof GM_setValue !== 'undefined') ? GM_setValue : undefined;
+    const _gmDownload = (typeof GM_download !== 'undefined') ? GM_download : undefined;
+    const win = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
 
-    /* ============================================================
-     * SESSION TAG để bust cache
-     * ============================================================ */
+    const TOOL_URL = 'https://oriciin.cloud/store/a/beta/a/txt/tool_VM.js';
     const SESSION_TAG = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     const FINAL_URL = TOOL_URL + (TOOL_URL.includes('?') ? '&' : '?') + 's=' + SESSION_TAG;
 
-    const win = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
-
-    /* ============================================================
-     * CORNER LOADER — hiệu ứng chữ "VM" góc dưới phải
-     * ============================================================ */
+    // ============ CORNER LOADER CSS ============
     function injectCornerCSS() {
         if (document.getElementById('vm-corner-style')) return;
         const s = document.createElement('style');
@@ -86,14 +70,12 @@
         });
     }
 
-    /* ============================================================
-     * FETCH — luôn no-store
-     * ============================================================ */
+    // ============ FETCH ============
     function fetchText(url) {
         const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', 'Pragma': 'no-cache', 'Expires': '0' };
         return new Promise((resolve, reject) => {
-            if (typeof GM_xmlhttpRequest === 'function') {
-                GM_xmlhttpRequest({
+            if (_gmRequest) {
+                _gmRequest({
                     method: 'GET', url, headers: NO_CACHE,
                     onload: (res) => {
                         if (res.status >= 200 && res.status < 400) resolve(res.responseText || '');
@@ -110,42 +92,26 @@
         });
     }
 
-    /* ============================================================
-     * EXECUTE tool_VM.js
-     * ============================================================ */
+    // ============ EXECUTE tool_VM.js ============
     function executeTool(code) {
-        // Truyền các API của Tampermonkey vào scope của tool
         const runner = new Function(
             'unsafeWindow', 'GM_xmlhttpRequest', 'GM_addStyle',
             'GM_getValue', 'GM_setValue', 'GM_download',
             code
         );
-        runner(
-            win,
-            typeof GM_xmlhttpRequest !== 'undefined' ? GM_xmlhttpRequest : undefined,
-            typeof GM_addStyle !== 'undefined' ? GM_addStyle : undefined,
-            typeof GM_getValue !== 'undefined' ? GM_getValue : undefined,
-            typeof GM_setValue !== 'undefined' ? GM_setValue : undefined,
-            typeof GM_download !== 'undefined' ? GM_download : undefined
-        );
+        runner(win, _gmRequest, _gmAddStyle, _gmGet, _gmSet, _gmDownload);
     }
 
-    /* ============================================================
-     * MAIN FLOW
-     * ============================================================ */
+    // ============ MAIN ============
     async function main() {
         const corner = createCorner();
         try {
             const code = await fetchText(FINAL_URL);
             if (!code || !code.trim()) throw new Error('tool_VM.js rỗng');
 
-            // Giữ hiệu ứng 1 nhịp cho đẹp mắt
             await new Promise(r => setTimeout(r, 650));
-
-            // Chữ nhỏ + mờ dần rồi biến mất
             await removeCorner(corner, 700);
 
-            // Chạy tool
             setTimeout(() => {
                 try {
                     executeTool(code);
@@ -159,7 +125,6 @@
                     setErrorState(errEl, execErr.message || String(execErr));
                 }
             }, 100);
-
         } catch (err) {
             console.error('[VM] Fetch error:', err);
             setErrorState(corner, (err && err.message) || String(err));
@@ -167,9 +132,6 @@
         }
     }
 
-    /* ============================================================
-     * START
-     * ============================================================ */
     if (document.body) main();
     else if (document.documentElement) {
         main();
