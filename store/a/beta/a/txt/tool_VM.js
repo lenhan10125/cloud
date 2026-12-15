@@ -1,6 +1,7 @@
 /* ============================================================
- * VM TOOL — MP4 Catcher (Rayfield UI) v1.3.0
+ * VM TOOL — MP4 Catcher (Rayfield UI) v1.4.0
  * Full edition: dynamic player + HLS + blob + obfuscated URL
+ * + Quality selector + Toast toggle (default OFF)
  * Hosted on server, loaded by load_VM.js
  * ============================================================ */
 (function () {
@@ -12,7 +13,7 @@
     const _gmRequest = (typeof GM_xmlhttpRequest !== 'undefined') ? GM_xmlhttpRequest : undefined;
 
     /* ============================================================
-     * 0. LOAD GUARD — tránh load 2 lần
+     * 0. LOAD GUARD
      * ============================================================ */
     if (win._vmToolLoaded) {
         console.log('[VM] Tool already loaded, skipping');
@@ -53,7 +54,10 @@
         blobHookEnabled: safeGetValue('blobHookEnabled', true),
         hlsEnabled: safeGetValue('hlsEnabled', true),
         decodeObfuscated: safeGetValue('decodeObfuscated', true),
-        sendReferer: safeGetValue('sendReferer', true)
+        sendReferer: safeGetValue('sendReferer', true),
+        // 🆕 v1.4
+        showToast: safeGetValue('showToast', false),
+        groupByQuality: safeGetValue('groupByQuality', true)
     };
 
     /* ============================================================
@@ -96,6 +100,64 @@
         } catch (e) { return false; }
     }
 
+    /* ============================================================
+     * 🆕 v1.4 — PARSE CHẤT LƯỢNG
+     * ============================================================ */
+    function parseQualityFromUrl(url) {
+        try {
+            const u = new URL(url, win.location.href);
+            const path = u.pathname.toLowerCase();
+            const qs = u.search.toLowerCase();
+
+            let m = path.match(/(\d{3,4})p/i) || qs.match(/(\d{3,4})p/i);
+            if (m) return { label: m[1] + 'p', height: parseInt(m[1]) };
+
+            if (/4k|uhd/i.test(path) || /4k|uhd/i.test(qs)) return { label: '4K', height: 2160 };
+            if (/fhd/i.test(path) || /fhd/i.test(qs)) return { label: '1080p', height: 1080 };
+            if (/\bhd\b/i.test(path) || /\bhd\b/i.test(qs)) return { label: '720p', height: 720 };
+            if (/\bsd\b/i.test(path) || /\bsd\b/i.test(qs)) return { label: '480p', height: 480 };
+
+            const alt = u.searchParams.get('alt');
+            if (alt) {
+                const map = { '1': { label: '480p', height: 480 }, '2': { label: '720p', height: 720 }, '3': { label: '1080p', height: 1080 } };
+                if (map[alt]) return map[alt];
+                return { label: 'Alt ' + alt, height: 0 };
+            }
+            return { label: 'Unknown', height: 0 };
+        } catch (e) {
+            return { label: 'Unknown', height: 0 };
+        }
+    }
+
+    function getBaseKey(url) {
+        try {
+            const u = new URL(url, win.location.href);
+            let base = u.origin + u.pathname;
+            base = base.replace(/_\d{3,4}p(?=\.mp4)/i, '');
+            base = base.replace(/\/(hd|sd|4k|fhd|uhd)\//i, '/');
+            return base;
+        } catch (e) {
+            return url;
+        }
+    }
+
+    function getQualityGroups() {
+        const groups = new Map();
+        for (const item of mp4State.links) {
+            const key = getBaseKey(item.url);
+            if (!groups.has(key)) {
+                groups.set(key, { key, title: item.name, variants: [] });
+            }
+            const g = groups.get(key);
+            g.variants.push({ ...item, quality: item.quality || parseQualityFromUrl(item.url).label, qualityHeight: item.qualityHeight || parseQualityFromUrl(item.url).height });
+        }
+        for (const g of groups.values()) {
+            g.variants.sort((a, b) => (b.qualityHeight || 0) - (a.qualityHeight || 0));
+            g.best = g.variants[0];
+        }
+        return Array.from(groups.values());
+    }
+
     function addMp4Link(url, source = 'unknown', type = 'mp4') {
         if (!url || typeof url !== 'string') return false;
         let cleanUrl = decodeHtmlEntities(url.trim());
@@ -109,23 +171,34 @@
         if (appState.requireToken && !hasToken(fullUrl)) return false;
 
         mp4State.seenUrls.add(fullUrl);
+        const quality = parseQualityFromUrl(fullUrl);
         const item = {
             url: fullUrl,
             name: guessMp4Name(fullUrl),
             time: new Date().toLocaleTimeString(),
             source,
-            type: isHls ? 'hls' : 'mp4'
+            type: isHls ? 'hls' : 'mp4',
+            quality: quality.label,
+            qualityHeight: quality.height
         };
         mp4State.links.push(item);
         refreshMp4UI();
-        notify({ Title: '🎬 Bắt ' + (isHls ? 'HLS' : 'MP4'), Content: `${item.name}\n[${source}]`, Duration: 2.5, _force: true });
+
+        if (appState.showToast) {
+            notify({
+                Title: '🎬 Bắt ' + (isHls ? 'HLS' : 'MP4') + ' ' + quality.label,
+                Content: `${item.name}\n[${source}]`,
+                Duration: 2.5,
+                _force: true
+            });
+        }
 
         if (appState.autoDownload) downloadMp4(item.url, item.name);
         return true;
     }
 
     /* ============================================================
-     * 3. DOWNLOAD (Referer + Cookie via GM_xmlhttpRequest)
+     * 3. DOWNLOAD
      * ============================================================ */
     function buildDownloadHeaders() {
         const headers = {};
@@ -140,9 +213,8 @@
         const isHls = mp4State.hlsRegex.test(url);
         if (isHls && appState.hlsEnabled) { downloadHls(url, name); return; }
 
-        // Ưu tiên GM_xmlhttpRequest (có Referer + Cookie) → blob → tải
         if (_gmRequest && appState.sendReferer) {
-            notify({ Title: '⬇️ Đang tải', Content: name, Duration: 2, _force: true });
+            if (appState.showToast) notify({ Title: '⬇️ Đang tải', Content: name, Duration: 2, _force: true });
             _gmRequest({
                 method: 'GET', url, headers: buildDownloadHeaders(), responseType: 'blob',
                 onload: (res) => {
@@ -350,7 +422,6 @@
                         _blobMap.set(blobUrl, obj);
                         if ((obj.type || '').startsWith('video/')) {
                             addMp4Link(blobUrl, 'blob-create', 'blob');
-                            // Patch revoke nếu autoDownload bật
                             if (appState.autoDownload) {
                                 const origRevoke = win.URL.revokeObjectURL;
                                 win.URL.revokeObjectURL = function (u) {
@@ -419,7 +490,6 @@
         if (!text || typeof text !== 'string') return 0;
         let added = 0;
 
-        // MP4 tuyệt đối
         try {
             const absMatches = text.match(mp4State.urlExtractRegex);
             if (absMatches) for (const m of absMatches) {
@@ -428,7 +498,6 @@
             }
         } catch (e) {}
 
-        // HLS tuyệt đối
         try {
             const hlsMatches = text.match(mp4State.hlsExtractRegex);
             if (hlsMatches) for (const m of hlsMatches) {
@@ -437,7 +506,6 @@
             }
         } catch (e) {}
 
-        // MP4 tương đối
         try {
             mp4State.relUrlExtractRegex.lastIndex = 0;
             let m;
@@ -446,7 +514,6 @@
             }
         } catch (e) {}
 
-        // HLS tương đối
         try {
             mp4State.relHlsExtractRegex.lastIndex = 0;
             let m;
@@ -455,7 +522,6 @@
             }
         } catch (e) {}
 
-        // URL escaped \/\/
         try {
             const escMatches = text.match(mp4State.escapedUrlRegex);
             if (escMatches) for (const m of escMatches) {
@@ -464,7 +530,6 @@
             }
         } catch (e) {}
 
-        // Conf key (video_url, file, src, url, ...)
         try {
             mp4State.confKeyRegex.lastIndex = 0;
             let cm;
@@ -474,9 +539,7 @@
             }
         } catch (e) {}
 
-        // Decode base64/hex
         added += decodeObfuscatedUrls(text);
-
         return added;
     }
 
@@ -655,7 +718,9 @@
         delays.forEach((d, i) => {
             setTimeout(() => {
                 const added = scanPageHTML(`auto-retry-${i}`);
-                if (added > 0) notify({ Title: '🔄 Auto-retry', Content: `Lần ${i + 1}: +${added} link`, Duration: 2, _force: true });
+                if (added > 0 && appState.showToast) {
+                    notify({ Title: '🔄 Auto-retry', Content: `Lần ${i + 1}: +${added} link`, Duration: 2, _force: true });
+                }
             }, d);
         });
     })();
@@ -721,7 +786,7 @@
     function showStatus(msg, isError = false) {
         const status = document.getElementById('vm-status');
         if (status) { status.style.color = isError ? '#fb7185' : '#34d399'; status.innerText = msg; }
-        if (appState.silent && !isError) return;
+        if ((appState.silent || !appState.showToast) && !isError) return;
         _notifyRaw({ Title: isError ? 'Cảnh báo' : 'VM Tool', Content: msg, Duration: isError ? 3.5 : 2.2 });
     }
     function playDoneSound() {
@@ -739,7 +804,7 @@
     }
 
     /* ============================================================
-     * 15. RAYFIELD CSS (đầy đủ)
+     * 15. RAYFIELD CSS
      * ============================================================ */
     function injectCSS(cssText) {
         if (document.getElementById('rf-vm-style')) return;
@@ -789,7 +854,7 @@
 
         if (!logo) {
             logo = document.createElement('div'); logo.id = 'rf-logo'; logo.className = 'rf-icon'; logo.textContent = 'VM';
-            logo.title = 'VM Tool - MP4 Catcher v1.3 (Click mở/ẩn)';
+            logo.title = 'VM Tool - MP4 Catcher v1.4 (Click mở/ẩn)';
             const savedPos = safeGetValue('logo_pos', null);
             const sz = Number(appState.bubbleSize) || 10;
             const defaultX = Math.max(8, win.innerWidth - sz - 18), defaultY = Math.max(8, win.innerHeight - sz - 18);
@@ -835,7 +900,7 @@
             winEl.style.left = wl + 'px'; winEl.style.top = wt + 'px';
 
             winEl.innerHTML = `
-                <div class="rf-loading" id="rf-splash"><div class="rf-spinner"></div><div style="font-weight:700;font-size:13px;">VM Tool</div><div style="font-size:11px;opacity:0.7;">MP4 Catcher • Rayfield UI • v1.3</div></div>
+                <div class="rf-loading" id="rf-splash"><div class="rf-spinner"></div><div style="font-weight:700;font-size:13px;">VM Tool</div><div style="font-size:11px;opacity:0.7;">MP4 Catcher • Rayfield UI • v1.4</div></div>
                 <div class="rf-topbar" id="aut-header">
                     <div class="rf-title-wrap"><span class="rf-mini-badge">VM</span><div class="rf-title" id="rf-win-title">VM Tool - MP4 Catcher</div></div>
                     <div class="rf-topbar-buttons">
@@ -1049,8 +1114,19 @@
         const About = createTab('About');
 
         Main.CreateSection('Trạng thái');
-        Main.CreateParagraph({ Title: '🎬 MP4 Catcher v1.3', Content: 'Bắt link .mp4 + .m3u8 từ:\n• fetch/XHR + response body\n• <video>/<source> + JS gán src\n• blob URL\n• HTML innerHTML + script + comment\n• data-* attributes\n• Base64/Hex obfuscated URL' });
+        Main.CreateParagraph({ Title: '🎬 MP4 Catcher v1.4', Content: 'Bắt link .mp4 + .m3u8 từ:\n• fetch/XHR + response body\n• <video>/<source> + JS gán src\n• blob URL\n• HTML innerHTML + script + comment\n• data-* attributes\n• Base64/Hex obfuscated URL\n\n🎁 Mới: Gom nhóm theo chất lượng (480p/720p/1080p)' });
 
+        Main.CreateButton({
+            Name: '🔔 Bật/Tắt thông báo nổi',
+            ClassName: 'rf-btn-violet',
+            Callback: () => {
+                appState.showToast = !appState.showToast;
+                safeSetValue('showToast', appState.showToast);
+                const status = document.getElementById('vm-status');
+                if (status) status.innerText = `Thông báo nổi: ${appState.showToast ? 'BẬT' : 'TẮT'}`;
+                notify({ Title: 'Thông báo nổi', Content: appState.showToast ? '✅ Đã BẬT' : '🔕 Đã TẮT', Duration: 2, _force: true });
+            }
+        });
         Main.CreateButton({
             Name: '🔍 Quét HTML trang',
             ClassName: 'rf-btn-orange',
@@ -1085,7 +1161,7 @@
             Callback: () => { mp4State.links = []; mp4State.seenUrls.clear(); refreshMp4UI(); showStatus('Đã xóa danh sách'); }
         });
 
-        LinksTab.CreateSection('Danh sách link đã bắt');
+        LinksTab.CreateSection('Danh sách link (gom theo chất lượng)');
         const listWrap = document.createElement('div');
         listWrap.id = 'mp4-list-wrap';
         listWrap.className = 'rf-anim-item';
@@ -1095,28 +1171,74 @@
         refreshMp4UI = () => {
             const wrap = document.getElementById('mp4-list-wrap');
             if (!wrap) return;
+
             if (mp4State.links.length === 0) {
                 wrap.innerHTML = '<div class="rf-paragraph-box" style="text-align:center;color:#666;">Chưa bắt được link nào</div>';
             } else {
-                wrap.innerHTML = mp4State.links.map((x, i) => `
-                    <div class="rf-element" style="display:flex;flex-direction:column;gap:4px;">
-                        <div style="font-weight:700;color:#7dd3fc;font-size:11px;word-break:break-all;">${x.type === 'hls' ? '🎞️' : x.type === 'blob' ? '🫧' : '🎬'} ${escapeHtml(x.name)}</div>
-                        <div style="color:#888;font-size:10px;word-break:break-all;max-height:32px;overflow:hidden;">${escapeHtml(x.url)}</div>
-                        <div style="display:flex;justify-content:space-between;align-items:center;">
-                            <span style="color:#666;font-size:10px;">⏱ ${x.time} • ${escapeHtml(x.source || '')}</span>
-                            <button class="rf-dropdown-badge" data-mp4-idx="${i}" style="cursor:pointer;">⬇ Tải</button>
+                const groups = getQualityGroups();
+                wrap.innerHTML = groups.map((g, gi) => {
+                    const variantHtml = g.variants.map((v, vi) => {
+                        const idx = mp4State.links.findIndex(x => x.url === v.url);
+                        const isHls = v.type === 'hls';
+                        const icon = isHls ? '🎞️' : (v.quality === 'Unknown' ? '🎬' : '🎥');
+                        const qLabel = v.quality || 'Unknown';
+                        const isBest = vi === 0 && g.variants.length > 1;
+                        return `
+                            <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 8px;background:var(--rf-secondary-bg);border-radius:5px;border:1px solid var(--rf-secondary-stroke);margin-top:3px;">
+                                <span style="font-size:11px;color:${isBest ? '#fbbf24' : '#94a3b8'};font-weight:${isBest ? '700' : '400'};">
+                                    ${icon} ${qLabel}${isBest ? ' ★' : ''}
+                                </span>
+                                <button class="rf-dropdown-badge" data-mp4-idx="${idx}" style="cursor:pointer;">⬇ Tải</button>
+                            </div>
+                        `;
+                    }).join('');
+
+                    return `
+                        <div class="rf-element" style="display:flex;flex-direction:column;gap:4px;padding:8px;">
+                            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:4px;">
+                                <div style="font-weight:700;color:#7dd3fc;font-size:11px;word-break:break-all;flex:1;">${escapeHtml(g.title)}</div>
+                                <span style="color:#666;font-size:10px;flex-shrink:0;">${g.variants.length} bản</span>
+                            </div>
+                            <div style="color:#888;font-size:10px;word-break:break-all;max-height:32px;overflow:hidden;">${escapeHtml(g.best.url)}</div>
+                            <div style="color:#666;font-size:10px;">⏱ ${g.best.time} • ${escapeHtml(g.best.source || '')}</div>
+                            ${g.variants.length > 1 ? `
+                                <div style="margin-top:4px;padding-top:4px;border-top:1px dashed var(--rf-element-stroke);">
+                                    <div style="font-size:10px;color:#94a3b8;font-weight:600;margin-bottom:2px;">📊 Chọn chất lượng:</div>
+                                    ${variantHtml}
+                                </div>
+                            ` : `<div style="margin-top:4px;">${variantHtml}</div>`}
+                            ${g.variants.length > 1 ? `
+                                <button class="rf-dropdown-badge" data-dl-all-group="${gi}" style="cursor:pointer;margin-top:4px;background:var(--rf-accent);color:#06101c;border:none;padding:5px 10px;font-weight:700;">⬇ Tải tất cả ${g.variants.length} bản</button>
+                            ` : ''}
                         </div>
-                    </div>
-                `).join('');
+                    `;
+                }).join('');
+
                 wrap.querySelectorAll('button[data-mp4-idx]').forEach(btn => {
                     btn.addEventListener('click', () => {
                         const it = mp4State.links[+btn.dataset.mp4Idx];
                         if (it) downloadMp4(it.url, it.name);
                     });
                 });
+
+                wrap.querySelectorAll('button[data-dl-all-group]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const gi = +btn.dataset.dlAllGroup;
+                        const g = getQualityGroups()[gi];
+                        if (g) {
+                            g.variants.forEach(v => downloadMp4(v.url, v.name));
+                            playDoneSound();
+                            showStatus(`Đã gửi ${g.variants.length} bản của "${g.title}"`);
+                        }
+                    });
+                });
             }
+
             const cnt = document.getElementById('vm-count');
-            if (cnt) cnt.textContent = `${mp4State.links.length} link`;
+            if (cnt) {
+                const groups = getQualityGroups();
+                cnt.textContent = `${mp4State.links.length} link • ${groups.length} nhóm`;
+            }
         };
 
         Tools.CreateSection('Công cụ');
@@ -1156,7 +1278,17 @@
             Callback: (v) => { appState.requireToken = v; safeSetValue('requireToken', v); }
         });
         Settings.CreateToggle({
-            Name: '🔇 Silent mode',
+            Name: '🔔 Hiện thông báo nổi khi quét (mặc định TẮT)',
+            CurrentValue: appState.showToast, Flag: 'showToast',
+            Callback: (v) => { appState.showToast = v; safeSetValue('showToast', v); }
+        });
+        Settings.CreateToggle({
+            Name: '📊 Gom link theo chất lượng',
+            CurrentValue: appState.groupByQuality, Flag: 'groupByQuality',
+            Callback: (v) => { appState.groupByQuality = v; safeSetValue('groupByQuality', v); refreshMp4UI(); }
+        });
+        Settings.CreateToggle({
+            Name: '🔇 Silent mode (tắt cả thông báo lỗi)',
             CurrentValue: appState.silent, Flag: 'silent',
             Callback: (v) => { appState.silent = v; safeSetValue('silent', v); }
         });
@@ -1205,7 +1337,7 @@
             Callback: (v) => { appState.responseScanEnabled = v; safeSetValue('responseScanEnabled', v); }
         });
         Settings.CreateToggle({
-            Name: '🔄 Auto-retry scan (7 lần)',
+            Name: '🔄 Auto-retry scan (8 lần)',
             CurrentValue: appState.autoRetryScan, Flag: 'autoRetryScan',
             Callback: (v) => { appState.autoRetryScan = v; safeSetValue('autoRetryScan', v); }
         });
@@ -1234,14 +1366,17 @@
 
         About.CreateSection('Thông tin');
         About.CreateParagraph({
-            Title: 'VM Tool - MP4 Catcher v1.3.0',
-            Content: 'Phiên bản: 1.3.0 (Full edition)\nUI: Rayfield\n\n🆕 v1.3:\n• Hook media.src + setAttribute + load/play\n• Hook URL.createObjectURL (blob)\n• HLS downloader (.m3u8 → .ts)\n• Decode Base64/Hex URL\n• Referer + Origin headers\n• Auto-retry scan 8 lần\n• Conf key regex (video_url, file, ...)\n• Load guard chống load 2 lần\n• Bỏ requireToken mặc định'
+            Title: 'VM Tool - MP4 Catcher v1.4.0',
+            Content: 'Phiên bản: 1.4.0\nUI: Rayfield\n\n🆕 v1.4:\n• Nút tải theo chất lượng (gom nhóm 480p/720p/1080p)\n• Nút tắt/bật thông báo nổi (mặc định TẮT)\n• Nút "Tải tất cả bản" cho mỗi nhóm\n• Parse chất lượng từ URL (720p, 1080p, alt=1, alt=2...)\n• Health Check có thêm Quality groups\n\nCũ (v1.3):\n• Media/Blob/HLS hooks\n• Decode Base64/Hex\n• Referer + Origin\n• Auto-retry 8 lần\n• Conf key regex'
         });
         About.CreateButton({
             Name: '🩺 Health Check',
             Callback: () => {
                 const report = {
                     'Links caught': mp4State.links.length,
+                    'Quality groups': getQualityGroups().length,
+                    'Show toast': appState.showToast,
+                    'Group by quality': appState.groupByQuality,
                     'Auto-download': appState.autoDownload,
                     'Require token': appState.requireToken,
                     'Media Hook': appState.mediaHookEnabled,
