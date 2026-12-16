@@ -1,16 +1,18 @@
 // ==UserScript==
-// @name         VM Tool — MP4 Catcher + Safe Image Hider (Rayfield UI)
-// @namespace    vmtool.combo.ui
-// @version      2.0.0
-// @description  MP4 Catcher (15 features) + Safe Image Hider + Keys manager — Rayfield UI
+// @name         VM Toolkit Pro
+// @namespace    vmtool.pro
+// @version      2.2.0
+// @description  MP4 catcher + image hider + cloud sync + API
 // @author       VM Tool
 // @match        *://*/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
 // @grant        GM_download
+// @grant        GM_notification
 // @grant        GM_registerMenuCommand
 // @connect      *
+// @connect      oriciin.cloud
 // @run-at       document-start
 // ==/UserScript==
 
@@ -19,7 +21,7 @@
 
 const win=(typeof unsafeWindow!=='undefined'&&unsafeWindow)||globalThis.window;
 const SP='vmtool_mp4_';
-const VERSION='2.0.0';
+const VERSION='2.2.0';
 const isTopFrame=(win.top===win.self);
 const _gmDownload=(typeof GM_download!=='undefined')?GM_download:undefined;
 const _gmRequest=(typeof GM_xmlhttpRequest!=='undefined')?GM_xmlhttpRequest:undefined;
@@ -67,6 +69,19 @@ const appState={
   autoCleanup:safeGet('autoCleanup',true),maxLinks:safeGet('maxLinks',100),
   maxConcurrent:safeGet('maxConcurrent',2),throttleMs:safeGet('throttleMs',300),
   maxRetries:safeGet('maxRetries',2),browserNotif:safeGet('browserNotif',false),
+  // v2.2 modules
+  imageMode:safeGet('imageMode','black'),
+  rules:safeGet('rules',[])||[],
+  aria2Enabled:safeGet('aria2Enabled',false),
+  aria2Endpoint:safeGet('aria2Endpoint','http://localhost:6800/jsonrpc'),
+  aria2Secret:safeGet('aria2Secret','')||'',
+  aria2Dir:safeGet('aria2Dir','')||'',
+  cloudEnabled:safeGet('cloudEnabled',false),
+  cloudEndpoint:safeGet('cloudEndpoint','https://oriciin.cloud/api/vm-tool'),
+  cloudToken:safeGet('cloudToken','')||'',
+  cloudDeviceId:safeGet('cloudDeviceId',safeGet('cloudGeneratedDeviceId','')||'vm-'+Math.random().toString(36).slice(2,10)),
+  cloudAutoSync:safeGet('cloudAutoSync',true),
+  cloudWifiOnly:safeGet('cloudWifiOnly',false),
   // Keys & Auth
   customHeaders:safeGet('customHeaders','')||'',customCookies:safeGet('customCookies','')||'',
   apiKey:safeGet('apiKey','')||'',extraTokenKeys:safeGet('extraTokenKeys',[])||[],
@@ -91,11 +106,17 @@ video[poster]{background-image:none!important;background-color:#000!important}
 iframe[src*="youtube"],iframe[src*="youtu.be"],iframe[src*="vimeo"],iframe[src*="dailymotion"],iframe[src*="twitch"],iframe[src*="facebook.com/plugins/video"]{filter:brightness(0) saturate(0)!important;-webkit-filter:brightness(0) saturate(0)!important;pointer-events:none!important}
 [style*="background-image: url"],[style*="background-image:url"],[style*="background: url"],[style*="background:url"]{background-image:none!important;background-color:#000!important}`;
 
+function buildHideCSS(mode){
+  if(mode==='blur')return `img,picture,canvas,video,iframe[src*="youtube"],iframe[src*="youtu.be"],iframe[src*="vimeo"],iframe[src*="dailymotion"],iframe[src*="twitch"]{filter:blur(20px)!important;-webkit-filter:blur(20px)!important;pointer-events:none!important}`;
+  if(mode==='pixelate')return `img,picture,canvas,video,iframe[src*="youtube"],iframe[src*="youtu.be"],iframe[src*="vimeo"],iframe[src*="dailymotion"],iframe[src*="twitch"]{filter:blur(8px)!important;-webkit-filter:blur(8px)!important;image-rendering:pixelated!important;transform:scale(.1)!important;pointer-events:none!important}`;
+  return HIDE_CSS;
+}
+
 function applyHideCSS(){
   if(!appState.imageEnabled||!appState.hideImages||isImageWhitelisted()){removeHideCSS();return;}
-  if(hideStyleEl)return;
+  if(hideStyleEl){hideStyleEl.textContent=buildHideCSS(appState.imageMode||'black');return;}
   try{const t=document.head||document.documentElement;if(!t){setTimeout(applyHideCSS,50);return;}
-    hideStyleEl=document.createElement('style');hideStyleEl.id='vmtool-hide-style';hideStyleEl.textContent=HIDE_CSS;t.appendChild(hideStyleEl);}
+    hideStyleEl=document.createElement('style');hideStyleEl.id='vmtool-hide-style';hideStyleEl.textContent=buildHideCSS(appState.imageMode||'black');t.appendChild(hideStyleEl);}
   catch(e){console.error('[VM] hide CSS fail:',e);}
 }
 function removeHideCSS(){if(!hideStyleEl)return;try{hideStyleEl.remove();}catch(e){}hideStyleEl=null;}
@@ -196,6 +217,59 @@ function getQualityGroups(sourceList){const list=sourceList||mp4State.links;cons
 /* 9. HISTORY */
 const historyState={items:safeGet('history',[])||[],maxSize:500,domain:getHostname()};
 function addToHistory(item){const entry={url:item.url,name:item.name,quality:item.quality||'Unknown',source:item.source||'',time:item.time||new Date().toLocaleTimeString(),date:Date.now(),domain:historyState.domain};if(historyState.items.some(x=>x.url===entry.url))return;historyState.items.unshift(entry);if(historyState.items.length>historyState.maxSize)historyState.items=historyState.items.slice(0,historyState.maxSize);safeSet('history',historyState.items);}
+function markDownloaded(url){const entry=historyState.items.find(x=>x.url===url);if(entry){entry.downloaded=true;entry.downloadedAt=Date.now();safeSet('history',historyState.items);}}
+
+/* 9.1. LOGGER + EVENT BUS */
+const vmLog={entries:safeGet('vmLog',[])||[],push(type,message,data){this.entries.unshift({time:Date.now(),type:String(type),message:String(message),data:data??null});this.entries=this.entries.slice(0,500);safeSet('vmLog',this.entries);}};
+const vmEvents=new Map();
+function onVmEvent(name,handler){if(!vmEvents.has(name))vmEvents.set(name,new Set());vmEvents.get(name).add(handler);return()=>vmEvents.get(name)?.delete(handler);}
+function emitVmEvent(name,payload){vmLog.push(name,typeof payload==='string'?payload:'event');vmEvents.get(name)?.forEach(fn=>{try{fn(payload);}catch(e){console.error('[VM] event handler:',e);}});}
+
+/* 9.2. RULES ENGINE */
+function escapeRegexPattern(pattern){return String(pattern).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
+function matchRule(rule,url,type){if(!rule||rule.type!==type)return false;try{const re=rule.pattern instanceof RegExp?rule.pattern:new RegExp(rule.pattern,'i');return re.test(url);}catch(e){try{return String(url).toLowerCase().includes(String(rule.pattern||'').toLowerCase());}catch(err){return false;}}}
+function applyRules(url,type){for(const rule of appState.rules||[])if(matchRule(rule,url,type))return rule.action||null;return null;}
+function setRule(rule){if(!rule||typeof rule.pattern!=='string'||typeof rule.action!=='string')return false;const next={pattern:rule.pattern,action:rule.action,type:['download','hide','skip','hook'].includes(rule.type)?rule.type:'download'};appState.rules.push(next);safeSet('rules',appState.rules);return true;}
+function removeRule(index){if(index<0||index>=appState.rules.length)return false;appState.rules.splice(index,1);safeSet('rules',appState.rules);return true;}
+
+/* 9.3. ARIA2 RPC */
+function aria2AddUri(url,name){
+  if(!_gmRequest)return false;
+  const params=[appState.aria2Secret?`token:${appState.aria2Secret}`:'',[url],{out:sanitizeFilename(name||guessMp4Name(url)),...(appState.aria2Dir?{dir:appState.aria2Dir}:{})}];
+  _gmRequest({method:'POST',url:appState.aria2Endpoint,headers:{'Content-Type':'application/json'},data:JSON.stringify({jsonrpc:'2.0',id:'vm-tool-'+Date.now(),method:'aria2.addUri',params}),timeout:5000,
+    onload:r=>{const ok=r.status>=200&&r.status<400;emitVmEvent('aria2',ok?'queued':'error');if(ok)showStatus('Đã gửi sang Aria2');else showStatus('Aria2 HTTP '+r.status,true);},onerror:()=>showStatus('Không kết nối được Aria2',true),ontimeout:()=>showStatus('Aria2 timeout',true)});
+  return true;
+}
+
+/* 9.4. CLOUD SYNC */
+function cloudCanSync(){
+  if(!appState.cloudEnabled||!appState.cloudToken||!navigator.onLine)return false;
+  if(appState.cloudWifiOnly){
+    const type=win.navigator.connection?.effectiveType||win.navigator.connection?.type;
+    if(type&&/^(slow-2g|2g|3g|4g)$/.test(type)&&type!=='wifi')return false;
+  }
+  return true;
+}
+function cloudHeaders(){return {'Content-Type':'application/json','Authorization':'Bearer '+appState.cloudToken,'X-Device-Id':appState.cloudDeviceId};}
+function cloudPush(){
+  if(!cloudCanSync())return false;
+  _gmRequest?.({method:'POST',url:appState.cloudEndpoint+'/sync',headers:cloudHeaders(),data:JSON.stringify({deviceId:appState.cloudDeviceId,version:VERSION,config:appState,history:historyState.items,rules:appState.rules,timestamp:Date.now()}),timeout:5000,
+    onload:r=>{if(r.status>=200&&r.status<400){emitVmEvent('cloud','pushed');showStatus('Cloud sync: đã đồng bộ');}else{emitVmEvent('cloud','push-error');showStatus('Cloud sync thất bại: '+r.status,true);}},
+    onerror:()=>showStatus('Cloud sync: mất kết nối',true),ontimeout:()=>showStatus('Cloud sync timeout',true)});
+  return true;
+}
+function cloudPull(){
+  if(!cloudCanSync())return false;
+  _gmRequest?.({method:'GET',url:appState.cloudEndpoint+'/sync?deviceId='+encodeURIComponent(appState.cloudDeviceId),headers:{Authorization:'Bearer '+appState.cloudToken,'X-Device-Id':appState.cloudDeviceId},timeout:5000,
+    onload:r=>{try{const data=JSON.parse(r.responseText||'{}');if(data.config){for(const [k,v] of Object.entries(data.config)){appState[k]=v;safeSet(k,v);}if(Array.isArray(data.history)){historyState.items=data.history;safeSet('history',historyState.items);}if(Array.isArray(data.rules)){appState.rules=data.rules;safeSet('rules',data.rules);}emitVmEvent('cloud','pulled');showStatus('Cloud sync: đã khôi phục');}}catch(e){showStatus('Cloud pull lỗi dữ liệu',true);}},onerror:()=>showStatus('Cloud pull: mất kết nối',true),ontimeout:()=>showStatus('Cloud pull timeout',true)});
+  return true;
+}
+function cloudDelete(){
+  if(!cloudCanSync())return false;
+  _gmRequest?.({method:'DELETE',url:appState.cloudEndpoint+'/sync?deviceId='+encodeURIComponent(appState.cloudDeviceId),headers:{Authorization:'Bearer '+appState.cloudToken,'X-Device-Id':appState.cloudDeviceId},timeout:5000,
+    onload:r=>{if(r.status>=200&&r.status<400){emitVmEvent('cloud','deleted');showStatus('Đã xóa dữ liệu cloud');}else showStatus('Xóa cloud thất bại',true);},onerror:()=>showStatus('Xóa cloud: mất kết nối',true),ontimeout:()=>showStatus('Xóa cloud timeout',true)});
+  return true;
+}
 
 /* 10. DOWNLOAD QUEUE */
 const dlQueue={items:[],processing:false,maxConcurrent:appState.maxConcurrent,throttleMs:appState.throttleMs,maxRetries:appState.maxRetries};
@@ -244,7 +318,7 @@ function downloadFromQueue(item){
     try{
       GM_download({
         url:item.url,name:safeName,headers:buildDownloadHeaders(),saveAs:false,
-        onload:()=>{item.status='done';item.progress=100;playDoneSound();browserNotify('✅ Tải xong',safeName);refreshQueueUI();},
+        onload:()=>{item.status='done';item.progress=100;markDownloaded(item.url);playDoneSound();browserNotify('✅ Tải xong',safeName);refreshQueueUI();},
         onerror:(err)=>{console.warn('[VM] Queue GM_download err → fallback:',err);downloadQueueViaXHR(item,failAndRetry,safeName);},
         ontimeout:()=>{console.warn('[VM] Queue GM_download timeout → fallback');downloadQueueViaXHR(item,failAndRetry,safeName);}
       });
@@ -262,7 +336,7 @@ function downloadQueueViaXHR(item,failAndRetry,safeName){
     onload:(res)=>{
       if(res.status>=200&&res.status<400&&res.response){
         try{const blobUrl=URL.createObjectURL(res.response);triggerBlobDownload(blobUrl,safeName);setTimeout(()=>URL.revokeObjectURL(blobUrl),120000);
-          item.status='done';item.progress=100;playDoneSound();browserNotify('✅ Tải xong',safeName);}
+          item.status='done';item.progress=100;markDownloaded(item.url);playDoneSound();browserNotify('✅ Tải xong',safeName);}
         catch(e){failAndRetry('blob fail');}
       }else{failAndRetry('HTTP '+res.status);}
       refreshQueueUI();
@@ -291,6 +365,10 @@ function buildDownloadHeaders(){
 }
 
 function downloadMp4(url,name){
+  const rule=applyRules(url,'download');
+  if(rule==='block')return;
+  if(historyState.items.some(x=>x.url===url&&x.downloaded===true))return;
+  if(appState.aria2Enabled){aria2AddUri(url,name);return;}
   const isHls=mp4State.hlsRegex.test(url);
   if(isHls&&appState.hlsEnabled){downloadHls(url,name);return;}
   if(appState.useDownloadQueue){addToQueue(url,name);return;}
@@ -305,7 +383,7 @@ function downloadDirect(url,name){
       if(appState.showToast)notify({Title:'⬇️ Đang tải (GM_download)',Content:safeName,Duration:2,_force:true});
       GM_download({
         url:url,name:safeName,headers:buildDownloadHeaders(),saveAs:false,
-        onload:()=>{playDoneSound();showStatus(`✅ Đã tải: ${safeName}`);browserNotify('✅ Tải xong',safeName);},
+        onload:()=>{markDownloaded(url);playDoneSound();showStatus(`✅ Đã tải: ${safeName}`);browserNotify('✅ Tải xong',safeName);},
         onerror:(err)=>{console.error('[VM] GM_download err → fallback XHR:',err);downloadViaXHR(url,safeName);},
         ontimeout:()=>{console.error('[VM] GM_download timeout → fallback XHR');downloadViaXHR(url,safeName);}
       });
@@ -325,7 +403,7 @@ function downloadViaXHR(url,name){
     onload:(res)=>{
       if(res.status>=200&&res.status<400&&res.response){
         try{const blobUrl=URL.createObjectURL(res.response);triggerBlobDownload(blobUrl,safeName);setTimeout(()=>URL.revokeObjectURL(blobUrl),120000);
-          playDoneSound();showStatus(`✅ Đã tải: ${safeName}`);browserNotify('✅ Tải xong',safeName);}
+          markDownloaded(url);playDoneSound();showStatus(`✅ Đã tải: ${safeName}`);browserNotify('✅ Tải xong',safeName);}
         catch(e){console.error('[VM] Blob download fail:',e);fallbackDownload(url,safeName);}
       }else{console.error('[VM] HTTP err:',res.status,res.statusText);showStatus(`❌ HTTP ${res.status}`,true);fallbackDownload(url,safeName);}
     },
@@ -373,7 +451,7 @@ async function downloadHls(m3u8Url,baseName){
     const cleanName=sanitizeFilename((baseName||'hls').replace(/\.m3u8$/i,'')+'.ts');
     triggerBlobDownload(blobUrl,cleanName);
     setTimeout(()=>URL.revokeObjectURL(blobUrl),120000);
-    playDoneSound();showStatus(`✅ HLS: ${cleanName}`);
+    markDownloaded(m3u8Url);playDoneSound();showStatus(`✅ HLS: ${cleanName}`);
   }catch(err){notify({Title:'❌ HLS lỗi',Content:String(err?.message||err),Duration:5,_force:true});}
 }
 function gmGetText(url){return new Promise((resolve,reject)=>{_gmRequest({method:'GET',url,headers:buildDownloadHeaders(),onload:r=>r.status<400?resolve(r.responseText):reject(new Error('HTTP '+r.status)),onerror:()=>reject(new Error('network')),ontimeout:()=>reject(new Error('timeout'))});});}
@@ -470,6 +548,8 @@ function addMp4Link(url,source='unknown',type='mp4'){
   try{fullUrl=new URL(cleanUrl,win.location.href).href;}catch(e){return false;}
   const isMp4=mp4State.regex.test(fullUrl);const isHls=mp4State.hlsRegex.test(fullUrl);
   if(!isMp4&&!isHls)return false;
+  const skipRule=applyRules(fullUrl,'skip');
+  if(skipRule==='block')return false;
   if(mp4State.seenUrls.has(fullUrl))return false;
   if(appState.requireToken&&!hasToken(fullUrl))return false;
   mp4State.seenUrls.add(fullUrl);
@@ -884,6 +964,8 @@ function createToolkitUI(){
   const Settings=createTab('Settings');
   const ImageTab=createTab('🖼️ Image');
   const Keys=createTab('🔑 Keys');
+  const Rules=createTab('Rules');
+  const Cloud=createTab('Cloud');
   const About=createTab('About');
 
   /* === MAIN === */
@@ -1072,6 +1154,7 @@ function createToolkitUI(){
   ImageTab.CreateSection('Cấu hình ẩn ảnh');
   ImageTab.CreateToggle({Name:'🖼️ 🎬 Ẩn toàn bộ ảnh & video',CurrentValue:appState.hideImages,Flag:'hideImages',Callback:(v)=>{appState.hideImages=v;applyImageHiderAll();}});
   ImageTab.CreateToggle({Name:'🚫 Chặn trap ảnh fullscreen',CurrentValue:appState.blockTraps,Flag:'blockTraps',Callback:(v)=>{appState.blockTraps=v;applyImageHiderAll();}});
+  ImageTab.CreateDropdown({Name:'Chế độ ẩn ảnh',Options:['black','blur','pixelate'],CurrentOption:[appState.imageMode||'black'],Flag:'imageMode',Callback:(sel)=>{appState.imageMode=sel[0];safeSet('imageMode',appState.imageMode);applyHideCSS();}});
   ImageTab.CreateDropdown({Name:'⚙️ Hành động khi phát hiện trap',Options:['hide','black','remove'],CurrentOption:[appState.trapAction],Flag:'trapAction',Callback:(sel)=>{appState.trapAction=sel[0];persistImage();showStatus('Hành động: '+sel[0]);}});
   ImageTab.CreateSlider({Name:'📐 Ngưỡng z-index nghi ngờ',Range:[1000,2147483647],Increment:1000,Suffix:'',CurrentValue:appState.zThreshold,Flag:'zThreshold',Callback:(v)=>{appState.zThreshold=v;persistImage();}});
   ImageTab.CreateSlider({Name:'⏱ Chu kỳ quét trap backup',Range:[2000,30000],Increment:1000,Suffix:'ms',CurrentValue:appState.trapScanInterval,Flag:'trapScanInterval',Callback:(v)=>{appState.trapScanInterval=v;persistImage();startTrapBackupScan();}});
@@ -1155,6 +1238,38 @@ function createToolkitUI(){
   Keys.CreateSection('ℹ️ Ghi chú');
   Keys.CreateParagraph({Title:'Cách hoạt động',Content:'• Custom headers/cookies/apiKey được gửi kèm MỌI download (direct + queue + HLS).\n• Token keys dùng cho Require Token feature (tab Settings).\n• Auth preset lưu theo domain — tiện cho site cần auth riêng.\n• Grab cookies chỉ đọc được cookie không HttpOnly (document.cookie).\n• Nếu server check CSRF/Origin, bật sendReferer ở tab Settings + thêm Origin/Referer ở đây.'});
 
+  /* === RULES TAB === */
+  Rules.CreateSection('Rules Engine');
+  Rules.CreateParagraph({Title:'Quy tắc theo thứ tự',Content:'Thêm pattern (regex hoặc chuỗi), loại và action. Skip: block; Download: auto-dl/block; Hide: black/blur/remove/block.'});
+  const ruleWrap=document.createElement('div');ruleWrap.className='rf-anim-item';
+  ruleWrap.style.cssText='display:flex;flex-direction:column;gap:5px;';
+  ruleWrap.innerHTML=`<input id="vm-rule-pattern" class="rf-inline-input" placeholder="Pattern (ví dụ: .*\\/mp4\\/.*)">
+    <select id="vm-rule-type" class="rf-inline-input"><option value="download">download</option><option value="hide">hide</option><option value="skip">skip</option><option value="hook">hook</option></select>
+    <select id="vm-rule-action" class="rf-inline-input"><option value="auto-dl">auto-dl</option><option value="black">black</option><option value="blur">blur</option><option value="remove">remove</option><option value="block">block</option></select>
+    <button id="vm-rule-add" class="rf-element rf-button rf-btn-accent">➕ Thêm rule</button><div id="vm-rule-list"></div>`;
+  document.getElementById('rf-page-rules')?.appendChild(ruleWrap);
+  function refreshRulesUI(){const list=document.getElementById('vm-rule-list');if(!list)return;list.innerHTML=appState.rules.length?appState.rules.map((r,i)=>`<div class="rf-element" style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;font-size:11px;"><span>${escapeHtml(r.type)}: ${escapeHtml(r.pattern)} → ${escapeHtml(r.action)}</span><button class="rf-dropdown-badge" data-rule-remove="${i}" style="cursor:pointer;">🗑️</button></div>`).join(''):'<div class="rf-paragraph-box" style="text-align:center;color:#666;font-size:11px;">Chưa có rule</div>';list.querySelectorAll('[data-rule-remove]').forEach(btn=>btn.addEventListener('click',()=>{removeRule(+btn.dataset.ruleRemove);refreshRulesUI();showStatus('Đã xóa rule');}));}
+  ruleWrap.querySelector('#vm-rule-add')?.addEventListener('click',()=>{const pattern=ruleWrap.querySelector('#vm-rule-pattern').value.trim();const type=ruleWrap.querySelector('#vm-rule-type').value;const action=ruleWrap.querySelector('#vm-rule-action').value;if(!pattern){showStatus('Chưa nhập pattern',true);return;}setRule({pattern,type,action});ruleWrap.querySelector('#vm-rule-pattern').value='';refreshRulesUI();showStatus('Đã thêm rule');});
+  refreshRulesUI();
+
+  Rules.CreateSection('Aria2');
+  Rules.CreateToggle({Name:'Bật tải qua Aria2',CurrentValue:appState.aria2Enabled,Callback:v=>{appState.aria2Enabled=v;safeSet('aria2Enabled',v);}});
+  Rules.CreateInput({Name:'Aria2 RPC endpoint',PlaceholderText:'http://localhost:6800/jsonrpc',Flag:'aria2Endpoint',Callback:v=>{appState.aria2Endpoint=v||'http://localhost:6800/jsonrpc';safeSet('aria2Endpoint',appState.aria2Endpoint);}});
+  Rules.CreateInput({Name:'Aria2 secret',PlaceholderText:'token tùy chọn',Flag:'aria2Secret',Callback:v=>{appState.aria2Secret=v;safeSet('aria2Secret',v);}});
+  Rules.CreateInput({Name:'Thư mục tải Aria2',PlaceholderText:'/downloads',Flag:'aria2Dir',Callback:v=>{appState.aria2Dir=v;safeSet('aria2Dir',v);}});
+
+  /* === CLOUD TAB === */
+  Cloud.CreateSection('oriciin.cloud');
+  Cloud.CreateToggle({Name:'Bật Cloud Sync',CurrentValue:appState.cloudEnabled,Callback:v=>{appState.cloudEnabled=v;safeSet('cloudEnabled',v);}});
+  Cloud.CreateToggle({Name:'Tự đồng bộ sau thay đổi',CurrentValue:appState.cloudAutoSync,Callback:v=>{appState.cloudAutoSync=v;safeSet('cloudAutoSync',v);}});
+  Cloud.CreateToggle({Name:'Chỉ đồng bộ khi có Wi-Fi',CurrentValue:appState.cloudWifiOnly,Callback:v=>{appState.cloudWifiOnly=v;safeSet('cloudWifiOnly',v);}});
+  Cloud.CreateInput({Name:'Cloud endpoint',PlaceholderText:'https://oriciin.cloud/api/vm-tool',Flag:'cloudEndpoint',Callback:v=>{appState.cloudEndpoint=v||'https://oriciin.cloud/api/vm-tool';safeSet('cloudEndpoint',appState.cloudEndpoint);}});
+  Cloud.CreateInput({Name:'Cloud token',PlaceholderText:'Bearer token',Flag:'cloudToken',Callback:v=>{appState.cloudToken=v;safeSet('cloudToken',v);}});
+  Cloud.CreateInput({Name:'Device ID',PlaceholderText:'device-id',Flag:'cloudDeviceId',Callback:v=>{appState.cloudDeviceId=v||appState.cloudDeviceId;safeSet('cloudDeviceId',appState.cloudDeviceId);}});
+  Cloud.CreateButton({Name:'⬆️ Push',ClassName:'rf-btn-accent',Callback:()=>cloudPush()});
+  Cloud.CreateButton({Name:'⬇️ Pull',ClassName:'rf-btn-sky',Callback:()=>cloudPull()});
+  Cloud.CreateButton({Name:'🗑️ Delete cloud data',ClassName:'rf-btn-danger',Callback:()=>cloudDelete()});
+
   /* === ABOUT TAB === */
   About.CreateSection('Thông tin');
   About.CreateParagraph({Title:`VM Tool v${VERSION}`,Content:'COMBO — MP4 Catcher + Safe Image Hider + Keys Manager\nUI: Rayfield\n\n🎬 MP4 Catcher:\n• Site blacklist (Google/FB/YouTube...)\n• Auto-detect video page\n• Whitelist/Blacklist custom\n• Download queue + progress + retry + watchdog\n• History per domain\n• Search + Filter quality/source\n• Multi-select + Batch\n• Export/Import JSON\n\n🛡️ Safe Image Hider:\n• Ẩn ảnh + video thành màu đen (CSS filter)\n• Smart trap detector 3 lớp\n• 3 chế độ xử lý trap: hide/black/remove\n• Observer + backup scan định kỳ\n• Image whitelist theo domain\n\n🔑 Keys Manager:\n• Custom headers / cookies / API key\n• Extra token keys\n• Auth presets theo domain\n\n⌨️ Shortcuts: Ctrl+Shift+M/B/I/T/K/D/C/X/1/2/3/H'});
@@ -1226,9 +1341,17 @@ function createToolkitUI(){
   setTimeout(()=>{if(!allHidden)winEl.classList.add('rf-open');refreshMp4UI();refreshQueueUI();refreshStatusUI();},300);
 }
 
-/* 32. MENU COMMANDS */
+/* 32. CONTEXT MENU + MENU COMMANDS */
+let vmContextUrl='';
+document.addEventListener('contextmenu',(e)=>{
+  const target=e.target;
+  vmContextUrl=target?.currentSrc||target?.src||target?.href||window.getSelection?.()?.toString?.()?.trim()||'';
+  if(vmContextUrl&&(mp4State.regex.test(vmContextUrl)||mp4State.hlsRegex.test(vmContextUrl)))console.log('[VM] context media:',vmContextUrl);
+});
+
 if(typeof GM_registerMenuCommand==='function'){
   GM_registerMenuCommand('🔄 Toggle Image Hider',()=>toggleImageEnabled());
+  GM_registerMenuCommand('⬇️ Tải media ở lần chuột phải gần nhất',()=>{if(vmContextUrl)downloadMp4(vmContextUrl,guessMp4Name(vmContextUrl));else showStatus('Chưa chọn media',true);});
   GM_registerMenuCommand('🔍 Quét trap ảnh',()=>{const n=manualTrapScan();showStatus(`Đã quét: +${n} trap`);});
   GM_registerMenuCommand('🌐 Whitelist ảnh trang này',()=>{const host=getHostname();if(!host){alert('Không xác định được host');return;}if(!appState.imageWhitelist.includes(host)){appState.imageWhitelist.push(host);persistImage();applyImageHiderAll();alert('✅ Đã image whitelist: '+host);}else alert('Đã có trong image whitelist: '+host);});
   GM_registerMenuCommand('📋 Xem config',()=>{alert(`VM Tool v${VERSION} (MP4 + Image Hider + Keys)\n\n=== MP4 ===\nlinks: ${mp4State.links.length}\nqueue: ${dlQueue.items.length}\nhistory: ${historyState.items.length}\n\n=== Image ===\nimageEnabled: ${appState.imageEnabled}\nhideImages: ${appState.hideImages}\nblockTraps: ${appState.blockTraps}\ntrapAction: ${appState.trapAction}\nzThreshold: ${appState.zThreshold}\ntrapsBlocked: ${appState.imageStats.trapsBlocked}\n\n=== Keys ===\nheaders: ${appState.customHeaders?'YES':'NO'}\ncookies: ${appState.customCookies?'YES':'NO'}\napiKey: ${appState.apiKey?'YES':'NO'}\nextraTokenKeys: ${(appState.extraTokenKeys||[]).length}\npresets: ${Object.keys(appState.authPresets||{}).length}\n\nhost: ${getHostname()}`);});
@@ -1246,11 +1369,17 @@ win._vmAPI={
   toggleImage:toggleImageEnabled,applyImage:applyImageHiderAll,
   scanTraps:manualTrapScan,classifyTrap:classifyTrap,neutralizeTrap:neutralizeTrap,
   getImageStats:()=>({...appState.imageStats}),isImageWhitelisted:isImageWhitelisted,
+  downloadHls,addRule:setRule,removeRule,getRules:()=>appState.rules.slice(),
+  aria2AddUri,cloudPush,cloudPull,cloudDelete,
+  getLog:()=>vmLog.entries.slice(),on:onVmEvent,
+  getQueueStats,
   version:VERSION
 };
 
 /* 34. INIT */
 function bootAll(){
+  if(!safeGet('cloudGeneratedDeviceId',''))safeSet('cloudGeneratedDeviceId',appState.cloudDeviceId);
+  win.addEventListener?.('online',()=>{if(appState.cloudEnabled&&appState.cloudAutoSync)cloudPush();});
   try{if(document.documentElement){applyHideCSS();startTrapObserver();startTrapBackupScan();}}catch(e){console.error('[VM] image engine boot fail:',e);}
   if(isTopFrame&&document.body){createToolkitUI();refreshStatusUI();}
 }
